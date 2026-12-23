@@ -1,0 +1,8 @@
+# Không đưa vào image: bí mật, dữ liệu phiên, môi trường ảo, ảnh debug
+.env
+.venv
+.git
+__pycache__
+*.pyc
+sessions
+test

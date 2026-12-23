@@ -1,0 +1,28 @@
+# Thu vien code that su dung (doi chieu import 23/12), ghim dung ban dang chay trong .venv da test.
+# Ghi chu KHONG DAU: pip tren Windows doc file nay bang cp1252, chu co dau lam hong "pip install -r".
+# Cai: pip install -r requirements.txt  roi  playwright install chromium
+
+# DB
+sqlalchemy==2.1.10
+psycopg2-binary==2.9.13         # driver PostgreSQL (DATABASE_URL)
+alembic==1.13.3                 # chua dung, chua cai trong .venv - giu de chuan hoa migration sau nay
+
+# Cau hinh
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+
+# Trinh duyet Facebook
+playwright==1.66.0
+
+# Goi Graph API + AI (Gemini, Groq goi thang qua httpx)
+httpx==0.29.0
+
+# Scheduler + log
+apscheduler==3.11.4
+loguru==0.8.0
+
+# Dashboard
+streamlit==1.40.1
+streamlit-autorefresh==1.0.1
+pandas==2.3.3

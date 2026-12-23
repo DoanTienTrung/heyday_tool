@@ -1,0 +1,35 @@
+# ---- Bí mật: KHÔNG BAO GIỜ đưa lên git / gửi file zip ----
+.env
+.env.*
+!.env.example
+
+# Cookie đăng nhập + danh sách proxy (có user/pass)
+sessions/
+
+# Tài khoản Facebook (uid|cookie|proxy) và proxy có mật khẩu
+test/01-TAI-KHOAN*.txt
+test/proxies_ok.txt
+test/proxy_backup_*.json
+
+# Dump DB (chứa cookie, mật khẩu acc, token)
+backup_*.sql
+*.sql.gz
+
+# Kết quả chạy thử (uid acc ↔ tên thật, link group/bài đã share) — tạo lại được, không đưa lên git
+test/*.csv
+
+# Ảnh chụp màn hình Facebook khi debug (có tên/ảnh acc, nội dung group)
+test/debug/
+
+# ---- Môi trường / rác ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.streamlit/secrets.toml
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

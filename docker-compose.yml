@@ -1,0 +1,90 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:                          
+      - "5433:5432" 
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment: &docker_env        # ghi đè host DB để trỏ tới container (khác .env chạy local)
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      PROXY_LIST_FILE: /app/sessions/proxies.txt
+    # Tạo bảng (nếu chưa có) rồi mở giao diện quản lý
+    command: >
+      sh -c "python scripts/init_db.py &&
+             streamlit run dashboard/streamlit_app.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true"
+    volumes:
+      - ./sessions:/app/sessions   # cookie/session của từng acc
+      - ./test:/app/test           # ảnh debug + file kết quả
+    ports:
+      - "8501:8501"                # Giao diện Streamlit
+
+  scheduler:
+    build: .
+    restart: always
+    depends_on:
+      - app
+    env_file: .env
+    environment: *docker_env
+    command: python -m app.scheduler.jobs
+    volumes:
+      - ./sessions:/app/sessions
+
+  worker-share:
+    build: .
+    restart: always
+    depends_on:
+      - app
+    env_file: .env
+    environment: *docker_env
+    command: python -m app.workers.share_worker
+    volumes:
+      - ./sessions:/app/sessions
+      - ./test:/app/test
+    deploy:
+      replicas: 2
+
+  worker-comment:
+    build: .
+    restart: always
+    depends_on:
+      - app
+    env_file: .env
+    environment: *docker_env
+    command: python -m app.workers.comment_worker
+    volumes:
+      - ./sessions:/app/sessions
+
+  worker-verify:
+    build: .
+    restart: always
+    depends_on:
+      - app
+    env_file: .env
+    environment: *docker_env
+    command: python -m app.workers.verify_worker
+    volumes:
+      - ./sessions:/app/sessions
+      - ./test:/app/test
+
+volumes:
+  pg_data:
