@@ -29,6 +29,7 @@ __pycache__/
 .pytest_cache/
 .streamlit/secrets.toml
 *.log
+logs/
 .DS_Store
 Thumbs.db
 .vscode/

@@ -83,9 +83,11 @@ def check_new_proxy(db, acc, new, fetch=None) -> ProxyCheck:
     return chk
 
 
-def apply_proxy_change(db, acc, chk: ProxyCheck, now: datetime | None = None) -> dict:
+def apply_proxy_change(db, acc, chk: ProxyCheck, now: datetime | None = None, source: str = "dashboard") -> dict:
     """Ghi proxy đã kiểm. Kiểm lại DB ngay trước khi ghi (acc khác có thể vừa lấy proxy / IP này).
+    Ghi kèm 1 dòng nhật ký thao tác (plan R13; chỉ host:port, không user/mật khẩu).
     Trả {"paused": acc vừa bị chuyển paused}. Người gọi commit."""
+    from app import audit
     from app.browser.proxy_check import planned_profile
     if not chk.ok:
         raise ValueError("proxy chưa kiểm tra đạt")
@@ -93,6 +95,7 @@ def apply_proxy_change(db, acc, chk: ProxyCheck, now: datetime | None = None) ->
     if errors:
         raise ValueError("; ".join(errors))
     now = now or datetime.now(timezone.utc)
+    old_label = proxy_label(parse_db_proxy(acc.proxy_url))
     acc.proxy_prev_url = acc.proxy_url
     acc.proxy_url = json.dumps(chk.proxy)
     acc.proxy_changed_at = now
@@ -101,6 +104,9 @@ def apply_proxy_change(db, acc, chk: ProxyCheck, now: datetime | None = None) ->
     paused = acc.status == "active"
     if paused:
         acc.status = PAUSE_TO
+    audit.record(db, source, "change_proxy", audit.acc_ref(acc),
+                 f"proxy {old_label} → {chk.label} (IP {chk.info.get('ip') or '?'}, "
+                 f"nước {chk.info.get('country') or '?'})" + (f"; active → {PAUSE_TO}" if paused else ""), now=now)
     return {"paused": paused}
 
 

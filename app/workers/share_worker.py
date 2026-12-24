@@ -26,6 +26,7 @@ from loguru import logger
 from sqlalchemy import update
 
 from app.config import get_settings
+from app.logfile import setup_file_log
 from app.redact import redact
 from app.db.models import Account, Comment, Group, Post, Share
 from app.db.session import SessionLocal
@@ -378,6 +379,7 @@ async def worker_loop(name: str | None = None, stop_when_idle: bool = False,
 
 
 def main():
+    setup_file_log("share")                       # plan R12: log theo ngày ra file
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true", help="thoát khi hết việc")
     parser.add_argument("--name", default=None)

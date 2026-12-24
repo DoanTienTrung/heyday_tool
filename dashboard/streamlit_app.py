@@ -26,15 +26,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # add_accounts.py n�
 
 import pandas as pd
 import streamlit as st
+from loguru import logger
 from sqlalchemy import func
 
 from app.config import get_settings
+from app.logfile import setup_file_log
 from app.redact import redact
 from app.ai.comment_gen import render_for_display
 from app.db.models import Account, Comment, Group, Post, Share
 from app.db.session import SessionLocal
 from app.browser.proxy_audit import parse_proxy, proxy_label, proxy_warnings
 from app import accounts_import as ai
+from app import audit
 from app import report
 from add_accounts import render as add_accounts_section   # dashboard/add_accounts.py (plan 4.2)
 from change_proxy import render as change_proxy_section   # dashboard/change_proxy.py (plan 4.3)
@@ -211,6 +214,33 @@ def acc_label(a: Account) -> str:
     return f"{a.display_name or a.fb_uid} ({a.fb_uid[-6:]})"
 
 
+def log_action(action: str, target=None, detail=None, db=None) -> None:
+    """Plan R13: ghi 1 dòng nhật ký thao tác. Có `db` thì ghi + commit trong phiên đó, không thì mở phiên riêng.
+    Thao tác chính đã xong rồi -> nhật ký lỗi (vd quên chạy migrate) chỉ cảnh báo, không làm hỏng trang."""
+    try:
+        if db is not None:
+            audit.record(db, "dashboard", action, target, detail)
+            db.commit()
+        else:
+            with SessionLocal() as s:
+                audit.record(s, "dashboard", action, target, detail)
+                s.commit()
+    except Exception as e:
+        if db is not None:
+            db.rollback()
+        logger.warning(f"Không ghi được nhật ký thao tác {action}: {redact(e)}")
+        st.warning("Không ghi được nhật ký thao tác — đã chạy `python scripts/migrate_admin_actions.py` chưa?")
+
+
+def share_detail(db, created, extra: str = "") -> str:
+    """Chi tiết nhật ký cho 1 lần bấm Share: số share + từng cặp acc → group."""
+    pairs = []
+    for sh in created:
+        a, g = db.get(Account, sh.account_id), db.get(Group, sh.group_id)
+        pairs.append(f"#{sh.account_id} {a.display_name if a else ''} → {g.name if g else '#' + str(sh.group_id)}")
+    return f"{len(created)} share" + (f" · {extra}" if extra else "") + (": " + "; ".join(pairs) if pairs else "")
+
+
 def post_snippet(p: Post, n: int = 80) -> str:
     return (p.content or p.url or "").replace("\n", " ").strip()[:n]
 
@@ -238,8 +268,10 @@ def check_password() -> None:
     if pw:
         if pw == settings.DASHBOARD_PASSWORD:
             st.session_state["auth"] = True
+            log_action("login")
             st.rerun()
         else:
+            log_action("login_failed")              # không bao giờ ghi chữ đã gõ
             st.error("Sai mật khẩu")
     st.stop()
 
@@ -367,8 +399,10 @@ def tab_posts():
             with st.spinner("Đang hỏi Facebook Graph API..."):
                 res = asyncio.run(check_page_heyday_once())
             if res.get("error"):
+                log_action("pull_posts", None, f"lỗi: {res['error']}")
                 st.error(f"Lỗi: {redact(res['error'])} (kiểm tra FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN trong .env)")
             else:
+                log_action("pull_posts", None, f"{res['new']} bài mới, {res['existing']} bài đã có")
                 st.success(f"{res['new']} bài mới, {res['existing']} bài đã có")
     with c2, st.expander("➕ Thêm bài bằng link (thủ công)"):
         u1, u2 = st.columns([4, 1])
@@ -380,8 +414,10 @@ def tab_posts():
                 if db.query(Post).filter(Post.url == u).first():
                     st.warning("Bài này đã có")
                 else:
-                    db.add(Post(source="manual", fb_post_id=hashlib.md5(u.encode()).hexdigest()[:16],
-                                url=u, status="new"))
+                    p = Post(source="manual", fb_post_id=hashlib.md5(u.encode()).hexdigest()[:16], url=u, status="new")
+                    db.add(p)
+                    db.flush()
+                    audit.record(db, "dashboard", "add_post", f"bài #{p.id}", u)
                     db.commit()
                     st.success("Đã thêm")
                     st.rerun()
@@ -479,6 +515,7 @@ def share_auto(db, post: Post):
                    f"(acc rảnh / còn suất xin vào group mới) → share {len(pairs)} group.")
     if st.button(f"🚀 Share vào {len(pairs)} group", type="primary", key=f"go_auto_{post.id}"):
         created = dispatch_post(db, post, int(n), group_like=keywords)
+        log_action("share_auto", f"bài #{post.id}", share_detail(db, created, "chủ đề: " + ", ".join(keywords)), db=db)
         done_message(created)
 
 
@@ -541,6 +578,7 @@ def share_manual(db, post: Post):
             st.error("Không share được vì vừa có thay đổi:\n- " + "\n- ".join(bad))
             return
         created = dispatch_pairs(db, post, pairs)
+        log_action("share_manual", f"bài #{post.id}", share_detail(db, created), db=db)
         for k in (f"mg_{post.id}", f"ma_{post.id}"):
             st.session_state.pop(k, None)
         done_message(created)
@@ -583,8 +621,11 @@ def add_group_box() -> None:
                 if db.query(Group).filter(Group.fb_group_id == gid).first():
                     st.warning("Group này đã có trong danh sách.")
                     return
-                db.add(Group(fb_group_id=gid, name=name.strip(), url=f"https://www.facebook.com/groups/{gid}",
-                             status="candidate", join_status="not_joined"))
+                g = Group(fb_group_id=gid, name=name.strip(), url=f"https://www.facebook.com/groups/{gid}",
+                          status="candidate", join_status="not_joined")
+                db.add(g)
+                db.flush()
+                audit.record(db, "dashboard", "add_group", f"group #{g.id} {g.name}", g.url)
                 db.commit()
             st.success("Đã thêm. Group hiện trong danh sách với dấu 🚪 (tool sẽ xin vào trước khi share).")
             st.rerun()
@@ -635,6 +676,7 @@ def share_verify_box(db) -> None:
         c1, c2 = st.columns([1, 2])
         if c1.button("🔎 Kiểm tra bài này", disabled=busy, type="primary", use_container_width=True):
             request_verify(db, pid)
+            log_action("verify_shares", f"bài #{pid}", f"{n_by_post[pid]} share chờ duyệt", db=db)
             st.rerun()
         if req:
             txt = VERIFY_STATE.get(req.get("status"), req.get("status"))
@@ -734,6 +776,7 @@ def tab_comments():
                          "unsupported": "không kiểm tra được", "skipped": "bỏ qua",
                          "unknown": "không xác định (Graph không đọc được comment của acc)"}
                 msg = ", ".join(f"{n} {names.get(k, k)}" for k, n in res.items())
+                log_action("verify_comments_api", f"{len(todo)} comment", msg, db=db)
                 (st.warning if res.get("hidden") or res.get("deleted") or res.get("error") else st.success)(
                     f"Đã kiểm tra: {msg}. Bấm 'Làm mới' để thấy trạng thái mới trong bảng.")
 
@@ -769,6 +812,7 @@ def viewer_verify_section(db, statuses) -> None:
         if c1.button("🔎 Kiểm tra bằng acc khác", disabled=request_busy(req), type="primary",
                      use_container_width=True, key="viewer_verify_btn"):
             request_comment_verify(db, pid)
+            log_action("verify_comments_viewer", f"bài #{pid}", f"{n_by_post[pid]} comment của acc", db=db)
             st.rerun()
         if req:
             txt = VERIFY_STATE.get(req.get("status"), req.get("status"))
@@ -789,6 +833,7 @@ def tab_report():
     today = _dt.now(VN).date()
     daily_report_section(today)
     weekly_report_section(today)
+    audit_section(today)
 
 
 def daily_report_section(today) -> None:
@@ -850,6 +895,30 @@ def weekly_report_section(today) -> None:
         st.dataframe(pd.DataFrame(rows, columns=report.WEEK_COLUMNS), hide_index=True, use_container_width=True)
         st.download_button("📥 Tải CSV báo cáo tuần", report.to_csv(rows, report.WEEK_COLUMNS),
                            file_name=f"bao_cao_tuan_{today:%Y%m%d}.csv", mime="text/csv", key="dl_week")
+
+
+def audit_section(today) -> None:
+    """Plan R13: nhật ký thao tác quản trị theo ngày + CSV."""
+    with st.container(border=True):
+        section("Nhật ký thao tác quản trị",
+                "Mọi thao tác ghi DB trên dashboard (share, sửa acc/group, đổi proxy, nhập acc, bấm kiểm tra, kéo bài, "
+                "đăng nhập) và script chạy với --apply. Giờ Việt Nam, mới nhất ở trên. Dashboard dùng chung 1 mật khẩu "
+                "nên chỉ biết <b>làm gì, lúc nào, ở máy nào</b> — không biết người nào.")
+        picked = st.date_input("Ngày", value=(today, today), max_value=today, format="DD/MM/YYYY", key="audit_days")
+        days = [d for d in (picked if isinstance(picked, (tuple, list)) else (picked,)) if d]
+        if not days:
+            st.info("Chọn ngày để xem nhật ký.")
+            return
+        d0, d1 = days[0], days[-1]
+        lo, hi = report.day_range(d0, d1)
+        with SessionLocal() as db:
+            rows = audit.rows(audit.query(db, lo, hi))
+        if not rows:
+            st.markdown('<div class="muted">Không có thao tác nào trong những ngày này.</div>', unsafe_allow_html=True)
+            return
+        st.dataframe(pd.DataFrame(rows, columns=audit.COLUMNS), hide_index=True, use_container_width=True)
+        st.download_button(f"📥 Tải CSV nhật ký ({len(rows)} dòng)", report.to_csv(rows, audit.COLUMNS),
+                           file_name=f"nhat_ky_{audit.day_tag(d0, d1)}.csv", mime="text/csv", key="dl_audit")
 
 
 # ---------------------------------------------------------------- proxy của acc (plan 2.2)
@@ -988,6 +1057,8 @@ def tab_settings():
             for row in edited.to_dict("records"):
                 g = db.get(Group, row["id"])
                 if g.status != row["Trạng thái"]:
+                    audit.record(db, "dashboard", "edit_group", f"group #{g.id} {g.name}",
+                                 f"trạng thái {g.status} → {row['Trạng thái']}")
                     g.status = row["Trạng thái"]
                     changed += 1
             db.commit()
@@ -996,6 +1067,7 @@ def tab_settings():
 
 # ---------------------------------------------------------------- main
 def main():
+    setup_file_log("dashboard")     # plan R12: log theo ngày ra file (gọi lại mỗi lần trang chạy lại: chỉ gắn 1 lần)
     check_password()
     st.markdown(CSS, unsafe_allow_html=True)
     header()

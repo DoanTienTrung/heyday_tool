@@ -34,6 +34,7 @@ services:
              streamlit run dashboard/streamlit_app.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true"
     volumes:
       - ./sessions:/app/sessions   # cookie/session của từng acc
+      - ./logs:/app/logs           # log theo ngày (plan R12)
       - ./test:/app/test           # ảnh debug + file kết quả
     ports:
       - "8501:8501"                # Giao diện Streamlit
@@ -48,6 +49,7 @@ services:
     command: python -m app.scheduler.jobs
     volumes:
       - ./sessions:/app/sessions
+      - ./logs:/app/logs           # log theo ngày (plan R12)
 
   worker-share:
     build: .
@@ -59,6 +61,7 @@ services:
     command: python -m app.workers.share_worker
     volumes:
       - ./sessions:/app/sessions
+      - ./logs:/app/logs           # log theo ngày (plan R12)
       - ./test:/app/test
     deploy:
       replicas: 2
@@ -73,6 +76,7 @@ services:
     command: python -m app.workers.comment_worker
     volumes:
       - ./sessions:/app/sessions
+      - ./logs:/app/logs           # log theo ngày (plan R12)
 
   worker-verify:
     build: .
@@ -84,6 +88,7 @@ services:
     command: python -m app.workers.verify_worker
     volumes:
       - ./sessions:/app/sessions
+      - ./logs:/app/logs           # log theo ngày (plan R12)
       - ./test:/app/test
 
 volumes:

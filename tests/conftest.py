@@ -62,6 +62,14 @@ def no_ramp_up(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_log_file(monkeypatch):
+    """Không ghi log ra file khi chạy test (plan R12) — dashboard trong AppTest gọi setup_file_log.
+    Test của chính R12 (test_logfile.py) bật lại với thư mục tạm."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "LOG_TO_FILE", False)
+
+
+@pytest.fixture(autouse=True)
 def no_warmup(monkeypatch):
     """Tắt bước lướt bảng tin trước khi làm (plan 3.6) — không thì mỗi test mở trình duyệt chờ 15–45 giây
     (và trang giả của test không có bảng tin). Test của chính bước này (test_warmup.py) bật lại."""

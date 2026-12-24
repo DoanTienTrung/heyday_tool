@@ -30,6 +30,7 @@ from loguru import logger
 logger.remove()
 logger.add(sys.stderr, level="WARNING")
 
+from app import audit
 from app.db.session import SessionLocal
 from app.db.models import Account
 from app.browser.context import browser_context
@@ -189,6 +190,8 @@ async def main():
             status, note = await rename_one(acc, names[uid], args.apply)
             print(f"{status} — {note}")
             if status == "renamed":
+                audit.record(db, "rename_accounts", "rename_account", f"acc #{acc.id}",     # plan R13
+                             f"tên '{acc.display_name or ''}' → '{names[uid]}'")
                 acc.display_name = names[uid]
                 db.commit()
             if status == "name_rejected":

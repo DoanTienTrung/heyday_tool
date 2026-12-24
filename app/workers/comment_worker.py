@@ -29,6 +29,7 @@ from sqlalchemy import update
 
 from app.ai.comment_gen import wants_tag
 from app.config import get_settings
+from app.logfile import setup_file_log
 from app.redact import redact
 from app.db.models import Account, Comment, Group, Post, Share
 from app.browser.context import SharedBrowser
@@ -320,6 +321,7 @@ async def worker_loop(name: str | None = None, stop_when_idle: bool = False, pos
 
 
 def main():
+    setup_file_log("comment")                     # plan R12: log theo ngày ra file
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="thoát khi hết việc")
     ap.add_argument("--name", default=None)

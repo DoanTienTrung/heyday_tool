@@ -29,10 +29,13 @@ from loguru import logger
 logger.remove()
 logger.add(sys.stderr, level="WARNING")
 
+from app import audit
 from app.browser.context import browser_context, cookies_logged_in
 from app.browser.fb_account_check import detect_checkpoint
 from app.db.models import Account, Comment, Share
 from app.db.session import SessionLocal
+
+SOURCE = "open_acc_browser"            # nguồn trong nhật ký thao tác (plan R13)
 
 LOGIN_MARKERS = ("email hoặc số di động", "đăng nhập vào facebook", "email or mobile number", "log in to facebook")
 
@@ -162,6 +165,7 @@ async def main():
 
     db.refresh(acc)
     if mark_trial(acc, state):
+        audit.record(db, SOURCE, "trial_ok", audit.acc_ref(acc), f"trạng thái {acc.status}")   # plan R13
         db.commit()
         print("✅ Mở thử đạt — đã ghi mốc (acc mới được phép bật active trên dashboard)")
     if state == "closed":
@@ -169,6 +173,7 @@ async def main():
     elif state == "ok" and acc.status != "active":
         ans = (await ask(f"Acc đang '{acc.status}'. Chuyển sang 'active' để tool dùng lại? (y/N): ")).strip().lower()
         if ans == "y":
+            audit.record(db, SOURCE, "activate_account", audit.acc_ref(acc), f"trạng thái {acc.status} → active")
             acc.status = "active"
             acc.rate_limit_until = None
             db.commit()

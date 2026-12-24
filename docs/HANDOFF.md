@@ -14,7 +14,7 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
 - `run.bat`, hoặc `python scripts/run_all.py [--scheduler] [--no-comment] [--no-verify]`. Lệnh này chạy dashboard (cổng 8501), share worker, comment worker và verify worker. Thêm `--scheduler` để chạy thêm phần lấy bài từ Page.
 - Dashboard có 5 tab: Bài viết · Kết quả share · Bình luận · 📥 Báo cáo (tải CSV) · Cài đặt.
 - Cấu hình nằm trong `.env`, đọc qua `app/config.py` → `get_settings()`.
-- Chưa dùng Alembic. Đổi bảng bằng các script `scripts/migrate_*.py` (lệnh `ALTER ... IF NOT EXISTS`). Máy mới phải chạy đủ các script này (mới nhất: `migrate_status_changed.py` — T5, rồi `migrate_proxy_prev.py` và `migrate_trial_ok.py`, 24/12 — trước đó `migrate_last_action.py`, `migrate_browser_gate.py`, `migrate_cookie_ts.py`).
+- Chưa dùng Alembic. Đổi bảng bằng các script `scripts/migrate_*.py` (lệnh `ALTER ... IF NOT EXISTS`). Máy mới phải chạy đủ các script này (mới nhất: `migrate_admin_actions.py` — R13, `migrate_status_changed.py` — T5, rồi `migrate_proxy_prev.py` và `migrate_trial_ok.py`, 24/12 — trước đó `migrate_last_action.py`, `migrate_browser_gate.py`, `migrate_cookie_ts.py`).
 
 ## 2. Quy tắc làm việc với mình (bắt buộc)
 - Trả lời bằng **tiếng Việt**.
@@ -78,14 +78,14 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
   - Nuôi acc (3.7) đã có code nhưng **tắt**: muốn thí điểm thì đặt trong `.env` `AUTO_WARMUP=true` và `AUTO_WARMUP_ACCOUNTS=12,15` (id acc), rồi theo dõi ≥ 7 ngày như mục "Nuôi acc" trong plan. Log mỗi phiên có dòng "nuôi acc: N trang [...]".
   - `scripts/check_accounts.py` (R9): bảng PASS/WARN/FAIL sức khoẻ từng acc (trạng thái, cookie, hồ sơ, thiết bị, proxy, múi giờ, **IP đã đổi** — 2.3, trùng IP). Chỉ đọc, không vào Facebook; mặc định gọi ipinfo.io qua proxy, `--offline` thì không gọi mạng, `--browser` đo thêm dấu vân tay trên trang giả. Chạy trước mỗi lần test thật.
 - **Cảnh báo cùng proxy bị đổi IP (2.3):** `check_proxies.py --apply` ghi `proxy_ip_prev` / `proxy_ip_changed_at` / `proxy_ip_history` (tối đa 10 lần) vào `fingerprint_json`; dashboard (tab Cài đặt) lẫn `check_accounts.py` cảnh báo vàng trong 7 ngày. Đổi proxy có chủ đích (4.3) không tính là bị đổi IP. **Còn để làm (giao diện, plan 2.3/2.4):** ô "IP ra ngoài" trong bảng proxy chưa hiện nhãn `đổi IP` + IP cũ, và tab Cài đặt chưa có nút "Kiểm tra proxy" (vẫn phải chạy `scripts/check_proxies.py --apply`).
-- **Test:** 650 pytest trong `tests/`, chạy trên DB dev bên trong transaction rồi huỷ hết, không để lại dữ liệu.
+- **Test:** 679 pytest trong `tests/`, chạy trên DB dev bên trong transaction rồi huỷ hết, không để lại dữ liệu.
 
 ## 5. Chạy test
 Cài đặt, chạy, cập nhật, sao lưu/khôi phục trên máy 24/7: xem **`docs/DEPLOY.md`** (D.3).
 Kịch bản test thật với acc/proxy mới (1 acc → 10 acc, tiêu chí đạt, khi nào dừng): **`docs/TEST_PLAN.md`** (C.1; như `docs/plan.md`, chỉ giữ trên máy, không lên repo).
 ```
-pytest                               # 650 test, khoảng 3–6 phút
-pytest -m "not browser and not slow" # 603 test, khoảng 15–30 giây
+pytest                               # 679 test, khoảng 3–6 phút
+pytest -m "not browser and not slow" # 632 test, khoảng 15–30 giây
 # Trong Docker Linux (plan D.0; không gắn sessions/, test/):
 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test build tests
 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test run --rm tests

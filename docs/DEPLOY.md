@@ -67,6 +67,7 @@ Repo git **không** chứa và **không bao giờ** được chứa các thứ s
 | `PROFILE_CACHE_MAX_MB` | 300 | bộ nhớ đệm 1 hồ sơ vượt mức này thì dọn trước lần mở sau (không xoá cookie/lịch sử). `0` = không dọn |
 | `AUTO_WARMUP`, `AUTO_WARMUP_ACCOUNTS` | `false`, trống | "nuôi acc" (plan 3.7): làm xong việc thì đọc thêm vài phút. Bật thử: `AUTO_WARMUP=true`, `AUTO_WARMUP_ACCOUNTS=12,15` (id acc; `*` = mọi acc) |
 | `LOG_LEVEL` | `INFO` | |
+| `LOG_TO_FILE`, `LOG_DIR`, `LOG_RETENTION_DAYS` | `true`, `logs`, 30 | ghi log ra file theo ngày (mục 9). `LOG_RETENTION_DAYS=0` = không tự xoá |
 
 Dòng `COMMENT_ACCOUNT_COOLDOWN_HOURS` trong `.env` cũ không còn dùng (đã gộp vào `ACCOUNT_COOLDOWN_HOURS`); để lại cũng không sao.
 `PROXY_LIST_FILE` hiện code chưa đọc, không cần đặt.
@@ -217,8 +218,10 @@ migrate_last_action.py
 migrate_trial_ok.py
 migrate_proxy_prev.py
 migrate_status_changed.py
+migrate_admin_actions.py
 ```
 - Với DB mới tạo bằng `init_db.py` thì các script này không làm gì.
+- `migrate_admin_actions.py` chỉ tạo bảng mới (nhật ký thao tác, mục 9.3), nên `init_db.py` ở bước trên đã tạo rồi; chạy thêm cũng không sao.
 - Bản cập nhật sau có thêm `migrate_*.py` mới thì thêm vào cuối danh sách. Ghi chú commit sẽ nói rõ.
 
 ---
@@ -292,20 +295,52 @@ docker compose start scheduler worker-share worker-comment worker-verify
 
 ## 9. Xem log
 
-**Cách A:**
-- Log hiện trong cửa sổ `run.bat`. Mỗi dòng có tiền tố `[ui] [share] [comment] [verify] [sched]`.
-- Muốn lưu ra file thì chạy từ **cmd** (không phải PowerShell, để giữ đúng UTF-8):
-  ```bat
-  run.bat --scheduler >> heyday.log 2>&1
-  ```
-  `*.log` đã nằm trong `.gitignore`.
+### 9.1 File log theo ngày (plan R12)
+Mỗi tiến trình tự ghi log ra file, chia theo ngày giờ Việt Nam:
+```
+logs/
+  2026-12-24/
+    share-<tên máy>.log
+    comment-<tên máy>.log
+    verify-<tên máy>.log
+    scheduler-<tên máy>.log
+    dashboard-<tên máy>.log
+  2026-12-25/
+    ...
+```
+- Mỗi dòng: `2026-12-24 21:05:13 | WARNING | app.scheduler.dispatcher:88 | nội dung`. Giờ là giờ VN. Dòng do chính file được chạy (`python -m ...`) ghi ra sẽ hiện `__main__` thay cho tên module.
+- Qua 0 giờ thì tự sang thư mục ngày mới. Chạy lại tiến trình thì ghi nối tiếp, không xoá log cũ trong ngày.
+- Thư mục ngày cũ hơn `LOG_RETENTION_DAYS` (30) ngày bị tự xoá khi tiến trình bật lên hoặc sang ngày mới. Chỉ xoá thư mục có tên dạng `YYYY-MM-DD`; file khác bạn để trong `logs/` không bị đụng.
+- Mật khẩu, cookie, token được che giống log trên màn hình.
+- Cách A: thư mục `logs/` nằm trong thư mục gốc repo, `<tên máy>` là tên máy Windows.
+- Cách B: các service gắn `./logs` nên file cũng nằm ở `logs/` trên máy chủ, tạo lại container không mất. Ở đây `<tên máy>` là mã container (12 ký tự), nên tạo lại container thì sang file mới, và 2 bản `worker-share` ghi 2 file riêng, không chen dòng vào nhau. Xem tất cả: `logs\2026-12-24\share-*.log`.
+- `logs/` đã nằm trong `.gitignore` và `.dockerignore`.
+
+Tìm lỗi nhanh trong 1 ngày (PowerShell):
+```powershell
+Select-String -Path logs\2026-12-24\*.log -Pattern "ERROR|WARNING"
+```
+
+Log có thể chứa tên acc, tên group, link bài. Muốn gửi ai xem thì gửi riêng, không đăng công khai.
+
+### 9.2 Xem log đang chạy
+**Cách A:** log vẫn hiện trong cửa sổ `run.bat`. Mỗi dòng có tiền tố `[ui] [share] [comment] [verify] [sched]`.
 
 **Cách B:**
 ```bash
 docker compose logs -f --tail 200 worker-share
 docker compose logs --since 2h scheduler
 ```
-Docker giữ log không giới hạn dung lượng. Chạy lâu ngày thì nên đặt giới hạn log trong Docker Desktop/daemon, hoặc thêm `logging: {options: {max-size: "20m", max-file: "5"}}` cho từng service.
+Docker giữ log màn hình không giới hạn dung lượng. Chạy lâu ngày thì nên đặt giới hạn trong Docker Desktop/daemon, hoặc thêm `logging: {options: {max-size: "20m", max-file: "5"}}` cho từng service. File ở mục 9.1 không bị ảnh hưởng.
+
+### 9.3 Nhật ký thao tác quản trị (plan R13)
+Mỗi thao tác của người quản trị có ghi DB thì được lưu 1 dòng vào bảng `admin_actions` (lúc nào, ở đâu, thao tác gì, lên đối tượng nào, chi tiết, tên máy). Dòng này cũng được ghi vào log ngày (mục 9.1), bắt đầu bằng `[thao tác]`.
+- **Trên dashboard:** đăng nhập đúng / sai mật khẩu, kéo bài, thêm bài bằng link, share tự động / tự chọn, thêm group, 3 nút kiểm tra (bài chờ duyệt, comment qua Graph API, comment bằng acc khác), lưu acc, nhập acc, đổi proxy, lưu group.
+- **Script:** `import_accounts.py --apply`, `cleanup_state.py --apply`, `check_proxies.py --apply`, `open_acc_browser.py` (mở thử đạt, bật active), `rename_accounts.py` (đổi tên thành công).
+- **Xem:** dashboard → tab **📥 Báo cáo** → mục **Nhật ký thao tác quản trị**. Chọn ngày (giờ VN), xem bảng, tải CSV.
+- **Giới hạn:** dashboard dùng chung 1 mật khẩu nên chỉ biết *làm gì, lúc nào, ở máy nào*, **không biết người nào** bấm.
+- Không lưu mật khẩu đã gõ, cookie, token, user/mật khẩu proxy (proxy chỉ ghi `host:port`).
+- Nhật ký nằm trong DB nên được sao lưu cùng DB (mục 8) và không tự xoá.
 
 **Nơi khác:**
 - Ảnh chụp màn hình khi thao tác Facebook lỗi nằm ở `test/debug/`. Có thể chứa tên/ảnh acc, đừng gửi ra ngoài.

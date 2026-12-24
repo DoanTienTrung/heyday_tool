@@ -74,7 +74,7 @@ def main(argv=None, fetch=None) -> int:
         if not good:
             print("Không có dòng hợp lệ để nhập.")
             return 1
-        created = ai.import_rows(db, rows)
+        created = ai.import_rows(db, rows, source="import_accounts")   # kèm nhật ký thao tác (plan R13)
         print(f"✅ Đã nhập {len(created)} acc (trạng thái {ai.NEW_STATUS}): "
               + ", ".join(f"#{a.id} {a.display_name}" for a in created))
         print("Tiếp theo: mở thử từng acc (scripts/open_acc_browser.py) rồi bật active trên dashboard.")

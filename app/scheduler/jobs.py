@@ -200,6 +200,8 @@ async def _run_scheduler():
 
 
 if __name__ == "__main__":
+    from app.logfile import setup_file_log
+    setup_file_log("scheduler")                   # plan R12: log theo ngày ra file
     try:
         asyncio.run(_run_scheduler())
     except KeyboardInterrupt:

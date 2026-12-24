@@ -278,8 +278,11 @@ def build_profile(r: Row, now: datetime) -> dict:
     return make_profile(r.fb_uid)
 
 
-def import_rows(db, rows: list, status: str = NEW_STATUS, now: datetime | None = None) -> list:
-    """Ghi các dòng hợp lệ trong 1 giao dịch (lỗi giữa chừng -> không ghi gì). Kiểm lại DB ngay trước khi ghi."""
+def import_rows(db, rows: list, status: str = NEW_STATUS, now: datetime | None = None,
+                source: str = "dashboard") -> list:
+    """Ghi các dòng hợp lệ trong 1 giao dịch (lỗi giữa chừng -> không ghi gì). Kiểm lại DB ngay trước khi ghi.
+    Ghi kèm 1 dòng nhật ký thao tác (plan R13) trong cùng giao dịch; `source` = dashboard / tên script."""
+    from app import audit
     from app.db.models import Account
     now = now or datetime.now(timezone.utc)
     validate(db, [r for r in rows if r.ok])           # có thể acc vừa được nhập ở chỗ khác
@@ -297,6 +300,9 @@ def import_rows(db, rows: list, status: str = NEW_STATUS, now: datetime | None =
             db.add(acc)
             created.append(acc)
         db.flush()
+        if created:
+            audit.record(db, source, "import_accounts", f"{len(created)} acc",
+                         f"trạng thái {status}: " + ", ".join(audit.acc_ref(a) for a in created), now=now)
         db.commit()
     except Exception:
         db.rollback()
@@ -309,10 +315,12 @@ def trial_cmd(acc_id) -> str:
     return f"python scripts/open_acc_browser.py --account-id {acc_id}"
 
 
-def apply_status_edits(db, records) -> tuple:
+def apply_status_edits(db, records, source: str = "dashboard") -> tuple:
     """Lưu tên / trạng thái sửa trên bảng acc của dashboard ({"id", "Tên", "Trạng thái"}).
     Acc chưa mở thử đạt (trial_ok_at trống) KHÔNG được bật active — giữ trạng thái cũ, trả lý do.
+    Mỗi acc đổi -> 1 dòng nhật ký thao tác (plan R13), cùng giao dịch.
     Trả (số acc đã đổi, danh sách bị từ chối)."""
+    from app import audit
     from app.db.models import Account
     changed, refused = 0, []
     for row in records:
@@ -324,6 +332,12 @@ def apply_status_edits(db, records) -> tuple:
             refused.append(f"#{a.id} {a.display_name}: chưa mở thử đạt — chạy `{trial_cmd(a.id)}` trước")
             status = a.status
         if a.display_name != name or a.status != status:
+            what = []
+            if a.display_name != name:
+                what.append(f"tên '{a.display_name or ''}' → '{name or ''}'")
+            if a.status != status:
+                what.append(f"trạng thái {a.status} → {status}")
+            audit.record(db, source, "edit_account", f"acc #{a.id}", "; ".join(what))
             a.display_name, a.status = name, status
             changed += 1
     db.commit()

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import func
 
+from app import audit
 from app.browser.context import cookies_logged_in
 from app.console import utf8_console
 from app.db.models import Account, Group, Share
@@ -60,6 +61,11 @@ def apply_changes(db, changes: dict, now: datetime) -> None:
         sh.error_message = sh.error_message[:1000]
     for a, _ in changes["accounts"]:
         a.status = "paused"
+    sh_ids = ", ".join(f"#{sh.id}" for sh in changes["shares"]) or "-"
+    acc_ids = ", ".join(f"#{a.id}" for a, _ in changes["accounts"]) or "-"
+    audit.record(db, "cleanup_state", "cleanup_state", None,          # nhật ký thao tác (plan R13)
+                 f"{len(changes['shares'])} share → skipped ({sh_ids}); {len(changes['accounts'])} acc → paused ({acc_ids})",
+                 now=now)
     db.commit()
 
 

@@ -125,6 +125,9 @@ def main(argv=None, fetch=None) -> int:
         for w in warns:
             print(f"  {icons[w['level']]} {w['text']}")
         if args.apply:
+            from app import audit
+            audit.record(db, "check_proxies", "check_proxies", f"{len(rows)} acc",        # nhật ký thao tác (plan R13)
+                         f"ghi {n_changed} acc (proxy sống), {n_dead} chết / chưa có proxy", now=now)
             db.commit()
             print(f"Đã ghi fingerprint_json cho {n_changed} acc (proxy sống).")
         else:

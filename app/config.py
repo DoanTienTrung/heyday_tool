@@ -116,6 +116,10 @@ class Settings(BaseSettings):
     FB_SESSION_GATE_MAX_WAIT_SECONDS: int = 1500   # chờ quá lâu thì báo lỗi thay vì treo worker
 
     LOG_LEVEL: str = "INFO"
+    # Plan R12: log ra file theo ngày (giờ VN): <LOG_DIR>/<YYYY-MM-DD>/<thành phần>-<tên máy>.log, giữ LOG_RETENTION_DAYS ngày
+    LOG_TO_FILE: bool = True
+    LOG_DIR: str = "logs"
+    LOG_RETENTION_DAYS: int = 30
 
     @field_validator("ACTIVE_HOURS")
     @classmethod

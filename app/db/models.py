@@ -139,6 +139,19 @@ class Setting(Base):
     value = Column(JSON, nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+class AdminAction(Base):
+    """Nhật ký thao tác quản trị (plan R13): ai bấm gì trên dashboard / chạy script ghi DB. Dashboard dùng 1 mật khẩu
+    chung nên chỉ biết LÀM GÌ, LÚC NÀO, Ở MÁY NÀO — không biết người nào. Ghi qua app/audit.py."""
+    __tablename__ = "admin_actions"
+    id = Column(BigInteger, primary_key=True)
+    at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    source = Column(String(40), nullable=False)        # dashboard | tên script (import_accounts, cleanup_state...)
+    action = Column(String(60), nullable=False)        # mã thao tác, xem audit.ACTIONS
+    target = Column(String(255))                       # vd "acc #3", "bài #12"
+    detail = Column(Text)
+    host = Column(String(100))                         # tên máy (Docker: mã container)
+    __table_args__ = (Index("idx_admin_action_at", "at"),)
+
 
 # ---------------------------------------------------------------- plan 5.4b: che bí mật trong cột lưu lỗi / ghi chú
 # Gán giá trị (share.error_message = str(e), req.value = {...}) -> tự che cookie / mật khẩu / token trước khi lưu,
@@ -148,7 +161,7 @@ from sqlalchemy import event as _event          # noqa: E402
 
 from app.redact import redact as _redact, redact_obj as _redact_obj   # noqa: E402
 
-for _col in (Share.error_message, Comment.error_message, AccountGroup.note):
+for _col in (Share.error_message, Comment.error_message, AccountGroup.note, AdminAction.target, AdminAction.detail):
     _event.listen(_col, "set", lambda target, value, old, initiator: _redact(value), retval=True)
 _event.listen(Setting.value, "set", lambda target, value, old, initiator: _redact_obj(value), retval=True)
 

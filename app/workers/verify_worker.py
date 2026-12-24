@@ -124,6 +124,8 @@ async def worker_loop(stop_when_idle: bool = False) -> None:
 
 
 def main():
+    from app.logfile import setup_file_log
+    setup_file_log("verify")                      # plan R12: log theo ngày ra file
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     args = ap.parse_args()
