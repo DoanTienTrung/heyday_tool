@@ -180,6 +180,15 @@ Lệnh dưới viết cho cách A. Với cách B, thay `.venv\Scripts\python.exe
    Vào được bảng tin thì tool ghi mốc "mở thử đạt"; chỉ acc có mốc này mới bật `active` được trên giao diện.
 3. Xoá file acc khỏi máy.
 
+**Đổi proxy nhiều acc một lúc** (cùng quy tắc với nút 🔁 Đổi proxy trên giao diện):
+1. Điền `test/proxy_moi.txt`, mỗi dòng `id acc|host:port:user:pass`. Mật khẩu có dấu `:` thì dùng dạng `http://user:pass@host:port`. File này không lên git.
+2. Xem trước rồi lưu:
+   ```powershell
+   .venv\Scripts\python.exe scripts\change_proxies.py           # kiểm tra qua ipinfo.io, không lưu
+   .venv\Scripts\python.exe scripts\change_proxies.py --apply   # lưu các dòng đạt
+   ```
+3. Acc đổi proxy chuyển `paused`, phải mở thử lại (bước 2 ở trên) ở máy chạy thật. Xong thì xoá file proxy.
+
 ---
 
 ## 7. Cập nhật code
@@ -336,7 +345,7 @@ Docker giữ log màn hình không giới hạn dung lượng. Chạy lâu ngày
 ### 9.3 Nhật ký thao tác quản trị (plan R13)
 Mỗi thao tác của người quản trị có ghi DB thì được lưu 1 dòng vào bảng `admin_actions` (lúc nào, ở đâu, thao tác gì, lên đối tượng nào, chi tiết, tên máy). Dòng này cũng được ghi vào log ngày (mục 9.1), bắt đầu bằng `[thao tác]`.
 - **Trên dashboard:** đăng nhập đúng / sai mật khẩu, kéo bài, thêm bài bằng link, share tự động / tự chọn, thêm group, 3 nút kiểm tra (bài chờ duyệt, comment qua Graph API, comment bằng acc khác), lưu acc, nhập acc, đổi proxy, lưu group.
-- **Script:** `import_accounts.py --apply`, `cleanup_state.py --apply`, `check_proxies.py --apply`, `open_acc_browser.py` (mở thử đạt, bật active), `rename_accounts.py` (đổi tên thành công).
+- **Script:** `import_accounts.py --apply`, `change_proxies.py --apply`, `cleanup_state.py --apply`, `check_proxies.py --apply`, `open_acc_browser.py` (mở thử đạt, bật active), `rename_accounts.py` (đổi tên thành công).
 - **Xem:** dashboard → tab **📥 Báo cáo** → mục **Nhật ký thao tác quản trị**. Chọn ngày (giờ VN), xem bảng, tải CSV.
 - **Giới hạn:** dashboard dùng chung 1 mật khẩu nên chỉ biết *làm gì, lúc nào, ở máy nào*, **không biết người nào** bấm.
 - Không lưu mật khẩu đã gõ, cookie, token, user/mật khẩu proxy (proxy chỉ ghi `host:port`).

@@ -10,6 +10,7 @@ sessions/
 test/01-TAI-KHOAN*.txt
 test/proxies_ok.txt
 test/proxy_backup_*.json
+test/proxy_moi*.txt
 
 # Dump DB (chứa cookie, mật khẩu acc, token)
 backup_*.sql
