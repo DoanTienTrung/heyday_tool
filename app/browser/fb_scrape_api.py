@@ -11,6 +11,7 @@ from urllib.parse import urljoin
 
 import httpx
 from loguru import logger
+from app.redact import redact
 
 API_VERSION = "v20.0"
 GRAPH_BASE = f"https://graph.facebook.com/{API_VERSION}"
@@ -199,4 +200,4 @@ async def scrape_page_posts_api(
 
     except Exception as e:
         logger.exception("scrape_page_posts_api error")
-        return {"error": str(e)[:200]}
+        return {"error": redact(str(e))[:200]}          # lỗi httpx có URL kèm access_token

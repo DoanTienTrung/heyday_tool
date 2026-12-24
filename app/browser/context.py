@@ -18,9 +18,12 @@ và số phiên bản lớn của user agent khớp brands. Đo bằng scripts/c
 """
 import asyncio
 import json
+import os
 import platform
 import re
+import socket
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -29,8 +32,9 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.browser import session_gate
-from app.browser.fingerprint import accept_language, ensure_profile
+from app.browser import session_gate, warmup
+from app.redact import register_cookies, register_proxy
+from app.browser.fingerprint import accept_language, ensure_profile, remember_channel
 
 SESSIONS_DIR = Path("sessions")
 SESSIONS_DIR.mkdir(exist_ok=True, parents=True)
@@ -102,13 +106,25 @@ def save_cookies_db(fb_uid: str, cookies: list, attempts: int = DB_SAVE_ATTEMPTS
     return False
 
 
+def write_atomic(p: Path, text: str) -> None:
+    """R6: ghi file nguyên tử — ghi file tạm cùng thư mục rồi os.replace đè lên. Mất điện / lỗi giữa chừng thì
+    file cũ còn nguyên; 2 tiến trình cùng ghi thì file là bản của 1 trong 2, không bao giờ nửa nọ nửa kia."""
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:8]}.tmp")      # bắt đầu bằng '.', đuôi .tmp: không lẫn cookie
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)                                  # lỗi giữa chừng: không để rác
+
+
 def save_cookies(fb_uid: str, cookies: list, to_db: bool = True) -> bool:
     """Lưu cookie vào file + DB. Cookie không còn đăng nhập đúng acc thì KHÔNG ghi gì, trả False."""
+    register_cookies(cookies)                     # cookie mới FB vừa xoay vòng cũng phải che
     if reason := cookies_logged_in(fb_uid, cookies):
         logger.warning(f"Không lưu cookie acc {fb_uid}: {reason} — giữ cookie cũ")
         return False
     p = cookie_path(fb_uid)
-    p.write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
+    write_atomic(p, json.dumps(cookies, ensure_ascii=False))
     if to_db:
         # cùng 1 mốc với file: DB và file ghi cùng lúc thì bằng nhau, pick_cookies ưu tiên DB
         save_cookies_db(fb_uid, cookies, saved_at=_file_time(p))
@@ -177,6 +193,7 @@ UA_OS = {
 }
 
 _working_channel: str | None = None      # kênh đã mở được trong tiến trình này (khỏi thử lại "chrome" mỗi lần)
+_missing_channels: set[str] = set()      # kênh không có trên máy này (R3: acc gắn kênh đó khỏi thử lại mỗi lần)
 
 
 def user_agent_for(version: str, system: str | None = None) -> str:
@@ -203,23 +220,45 @@ def channel_order(setting: str | None) -> list[str]:
     return ["chrome", "chromium"]
 
 
-async def launch_browser(p, headless: bool = True, proxy: dict | None = None):
-    """Mở trình duyệt theo BROWSER_CHANNEL: auto = thử Chrome cài trên máy, không có thì Chromium.
-    Nhớ kênh mở được cho các lần sau trong cùng tiến trình."""
-    global _working_channel
+def _not_installed(first_line: str) -> bool:
+    return "is not found" in first_line or "not installed" in first_line.lower()
+
+
+def channels_to_try(prefer: str | None = None) -> list[str]:
+    """Thứ tự kênh cho 1 lần mở. R3: acc đã gắn kênh (fingerprint_json['channel']) -> thử kênh đó trước, để acc
+    không đổi 'máy' giữa các lần mở (Chrome và Chromium khác brands). Chưa gắn -> kênh đã mở được trong tiến trình
+    này, hoặc theo BROWSER_CHANNEL. BROWSER_CHANNEL ép 1 kênh thì luôn theo cài đặt. Bỏ kênh đã biết không có."""
     from app.config import get_settings
-    order = [_working_channel] if _working_channel else channel_order(get_settings().BROWSER_CHANNEL)
+    allowed = channel_order(get_settings().BROWSER_CHANNEL)
+    if prefer in allowed:
+        order = [prefer] + [c for c in allowed if c != prefer]
+    else:
+        order = [_working_channel] if _working_channel else allowed
+    return [c for c in order if c not in _missing_channels] or order
+
+
+async def launch_browser(p, headless: bool = True, proxy: dict | None = None, prefer: str | None = None,
+                         opened: dict | None = None):
+    """Mở trình duyệt theo BROWSER_CHANNEL: auto = thử Chrome cài trên máy, không có thì Chromium.
+    Nhớ kênh mở được cho các lần sau trong cùng tiến trình. prefer: kênh acc đã gắn (R3); opened['channel']: kênh
+    thực tế đã mở."""
+    global _working_channel
     last_err = None
-    for ch in order:
+    for ch in channels_to_try(prefer):
         try:
             browser = await p.chromium.launch(channel=ch, headless=headless, proxy=proxy, args=LAUNCH_ARGS)
         except Exception as e:
             last_err = e
-            logger.warning(f"Không mở được trình duyệt kênh '{ch}': {type(e).__name__}: {(str(e).splitlines() or [""])[0][:150]}")
+            first_line = (str(e).splitlines() or [""])[0][:150]       # tách ra: Python 3.11 không cho "" lồng trong f"..."
+            logger.warning(f"Không mở được trình duyệt kênh '{ch}': {type(e).__name__}: {first_line}")
+            if _not_installed(first_line):
+                _missing_channels.add(ch)
             continue
         if _working_channel != ch:
             logger.info(f"Trình duyệt: kênh '{ch}', phiên bản {browser.version}")
         _working_channel = ch
+        if opened is not None:
+            opened["channel"] = ch
         return browser
     raise last_err
 
@@ -312,7 +351,7 @@ def _write_stamp(d: Path, t: datetime | None):
     if t is None:
         return
     try:
-        (d / STAMP_NAME).write_text(t.isoformat(), encoding="utf-8")
+        write_atomic(d / STAMP_NAME, t.isoformat())
     except Exception as e:
         logger.debug(f"Ghi mốc hồ sơ {d.name}: {type(e).__name__}")
 
@@ -346,17 +385,17 @@ def context_options(fp: dict, version: str) -> dict:
     )
 
 
-async def launch_profile(p, user_data_dir: Path, fp: dict, headless: bool = True, proxy: dict | None = None):
-    """Mở hồ sơ trên đĩa (launch_persistent_context) theo BROWSER_CHANNEL.
+async def launch_profile(p, user_data_dir: Path, fp: dict, headless: bool = True, proxy: dict | None = None,
+                         opened: dict | None = None):
+    """Mở hồ sơ trên đĩa (launch_persistent_context) theo BROWSER_CHANNEL; kênh acc đã gắn (fp['channel']) thử
+    trước (R3); opened['channel']: kênh thực tế đã mở.
     User agent phải đặt lúc mở mà phải đúng phiên bản -> đoán (phiên bản đã thấy / file 'Last Version'),
     mở xong đối chiếu phiên bản thật; lệch (Chrome vừa tự cập nhật, hồ sơ mới) thì đóng, mở lại cho đúng.
-    Hồ sơ đang bị tiến trình khác mở -> Chrome thoát ngay -> văng lỗi (nơi gọi chuyển sang phiên tạm)."""
+    Hồ sơ đang bị tiến trình khác mở -> Chrome thoát ngay -> văng lỗi (nơi gọi xem profile_lock_holder)."""
     global _working_channel
-    from app.config import get_settings
     user_data_dir.mkdir(parents=True, exist_ok=True)
-    order = [_working_channel] if _working_channel else channel_order(get_settings().BROWSER_CHANNEL)
     last_err = None
-    for ch in order:
+    for ch in channels_to_try((fp or {}).get("channel")):
         guess = _channel_version.get(ch) or _last_version(user_data_dir) or "0"
         kw = dict(channel=ch, headless=headless, proxy=proxy, args=LAUNCH_ARGS + PROFILE_ARGS)
         try:
@@ -364,8 +403,9 @@ async def launch_profile(p, user_data_dir: Path, fp: dict, headless: bool = True
         except Exception as e:
             last_err = e
             first = (str(e).splitlines() or [""])[0][:150]
-            if "is not found" in first or "not installed" in first.lower():
+            if _not_installed(first):
                 logger.warning(f"Không có trình duyệt kênh '{ch}': {first}")
+                _missing_channels.add(ch)
                 continue
             raise                                       # lỗi khác (hồ sơ đang bị khoá...) -> không thử kênh khác
         real = context.browser.version if context.browser else guess
@@ -375,8 +415,60 @@ async def launch_profile(p, user_data_dir: Path, fp: dict, headless: bool = True
         if ua_major(user_agent_for(guess)) != ua_major(user_agent_for(real)):
             await context.close()
             context = await p.chromium.launch_persistent_context(str(user_data_dir), **kw, **context_options(fp, real))
+        if opened is not None:
+            opened["channel"] = ch
         return context
     raise last_err
+
+
+WIN_LOCK, POSIX_LOCK = "lockfile", "SingletonLock"
+SINGLETON_ERR = "ProcessSingleton"          # lỗi Chromium (Linux) khi hồ sơ đang bị trình duyệt khác giữ
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":                     # SingletonLock chỉ có trên Linux/macOS; Windows os.kill là tắt tiến trình
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def profile_lock_holder(d: Path) -> str | None:
+    """R1: hồ sơ trình duyệt đang bị 1 trình duyệt khác giữ? Trả mô tả người giữ, không thì None.
+    Đo thật 24/12: Windows — Chrome giữ file 'lockfile' (không mở đọc được) suốt phiên, đóng là xoá; Linux (kênh
+    chromium) — 'SingletonLock' là symlink '<máy>-<pid>', khoá cũ cùng máy mà pid đã chết thì Chrome tự lấy lại."""
+    win = d / WIN_LOCK
+    if win.exists():
+        try:
+            with open(win, "rb"):
+                pass
+        except PermissionError:
+            return "trình duyệt khác trên máy này đang mở hồ sơ"
+        except OSError:
+            pass
+    lk = d / POSIX_LOCK
+    if lk.is_symlink():
+        try:
+            return singleton_holder(os.readlink(lk))
+        except OSError:
+            return None
+    return None
+
+
+def singleton_holder(target: str) -> str | None:
+    """Đích của symlink SingletonLock ('<máy>-<pid>') -> mô tả người giữ, hoặc None nếu là khoá cũ (pid đã chết).
+    Khoá của máy khác (vd container cũ trước khi tạo lại, đọc chung thư mục sessions/) -> vẫn coi là bận: Chrome
+    cũng từ chối mở; ghi chú việc bị dời có tên máy để dễ soát nếu đó là khoá bỏ quên."""
+    host, _, pid = target.rpartition("-")
+    if host and host != socket.gethostname():
+        return f"hồ sơ đang bị khoá bởi máy khác ({host})"
+    if pid.isdigit() and _pid_alive(int(pid)):
+        return f"tiến trình {pid} trên máy này đang mở hồ sơ"
+    return None
 
 
 def _cookie_time(account, src: str) -> datetime | None:
@@ -409,6 +501,7 @@ async def _load_cookies_into(context, account, from_profile: bool) -> str:
     hoặc DB/file có cookie MỚI HƠN lần cuối hồ sơ được chép ra (vd nhập cookie mới, chạy trên máy khác).
     Trả về 'profile' | 'db' | 'file' | 'none'."""
     cookies, src = pick_cookies(account)
+    register_cookies(cookies)                     # plan 5.4b: cookie đăng nhập không bao giờ hiện trong log
     if from_profile:
         prof_ok = cookies_logged_in(account.fb_uid, await context.cookies("https://www.facebook.com")) is None
         stamp, t = _read_stamp(profile_dir(account.fb_uid)), _cookie_time(account, src)
@@ -445,34 +538,58 @@ async def browser_context(account, headless: bool = True):
         session_gate.release(account.fb_uid)
 
 
+def _clean_profile_cache(fb_uid: str) -> None:
+    """R5: bộ nhớ đệm hồ sơ quá PROFILE_CACHE_MAX_MB -> dọn. Không bao giờ làm hỏng việc mở trình duyệt."""
+    from app.config import get_settings
+    from app.browser.profile_cache import clean_cache
+    try:
+        clean_cache(profile_dir(fb_uid), getattr(get_settings(), "PROFILE_CACHE_MAX_MB", 0), fb_uid)
+    except Exception as e:
+        logger.warning(f"Dọn bộ nhớ đệm hồ sơ acc {fb_uid} lỗi: {type(e).__name__}: {str(e)[:120]}")
+
+
 @asynccontextmanager
 async def _open_browser(account, headless: bool = True):
     """
     Mở trình duyệt cho acc (không qua cổng giãn cách — chỉ browser_context gọi).
 
     Acc thật: mở hồ sơ trình duyệt riêng trên đĩa sessions/profiles/<uid> (plan 1.3) -> còn cookie, localStorage,
-    IndexedDB, bộ nhớ đệm, lịch sử giữa các lần mở, như máy thật. Hồ sơ đang bị tiến trình khác dùng thì mở
-    phiên tạm (như trước 1.3) và cảnh báo. Acc giả / BROWSER_PROFILES=false: phiên tạm.
+    IndexedDB, bộ nhớ đệm, lịch sử giữa các lần mở, như máy thật. Acc giả / BROWSER_PROFILES=false: phiên tạm.
+    R1: hồ sơ đang bị trình duyệt khác giữ -> ProfileBusy (nơi gọi dời việc); mở hồ sơ lỗi vì lý do khác -> văng
+    lỗi. KHÔNG mở phiên tạm thay thế: phiên tạm là trình duyệt sạch (mất localStorage, bộ nhớ đệm) đúng lúc dễ bị
+    checkpoint nhất, và nếu trình duyệt kia thật sự đang chạy thì thành 2 phiên cùng lúc trên 1 acc.
     """
     proxy = _parse_proxy(account.proxy_url)
+    register_proxy(proxy)                         # plan 5.4b: mật khẩu proxy không bao giờ hiện trong log
     fp = ensure_profile(account)                      # cấu hình thiết bị riêng của acc (plan 1.2)
     langs = fp.get("languages") or [fp.get("locale", "vi-VN")]
 
     async with async_playwright() as p:
         from_profile = use_profile_for(account)
         context = page = None
+        opened: dict = {}
         if from_profile:
+            _clean_profile_cache(account.fb_uid)                  # R5: trước khi mở, đang giữ cổng của acc
             try:
-                context = await launch_profile(p, profile_dir(account.fb_uid), fp, headless=headless, proxy=proxy)
+                context = await launch_profile(p, profile_dir(account.fb_uid), fp, headless=headless, proxy=proxy,
+                                               opened=opened)
                 browser = context.browser
                 page = context.pages[0] if context.pages else None
             except Exception as e:
-                logger.warning(f"Không mở được hồ sơ trình duyệt acc {account.fb_uid} (đang được tiến trình khác "
-                               f"dùng?): {type(e).__name__}: {(str(e).splitlines() or [""])[0][:120]} — mở phiên tạm")
-                from_profile = False
+                first_line = (str(e).splitlines() or [""])[0][:120]   # tách ra: Python 3.11 không cho "" lồng trong f"..."
+                holder = profile_lock_holder(profile_dir(account.fb_uid))
+                if holder is None and SINGLETON_ERR in str(e):
+                    holder = "trình duyệt khác đang mở hồ sơ"
+                if holder:
+                    logger.warning(f"Hồ sơ trình duyệt acc {account.fb_uid} đang bận: {holder} — dời việc")
+                    raise session_gate.ProfileBusy(account.fb_uid, holder) from e
+                logger.warning(f"Không mở được hồ sơ trình duyệt acc {account.fb_uid}: {type(e).__name__}: "
+                               f"{first_line} — không mở phiên tạm thay thế (R1)")
+                raise
         if not from_profile:
-            browser = await launch_browser(p, headless=headless, proxy=proxy)
+            browser = await launch_browser(p, headless=headless, proxy=proxy, prefer=fp.get("channel"), opened=opened)
             context = await browser.new_context(**context_options(fp, browser.version))
+        fp = remember_channel(account, fp, opened.get("channel"))      # R3: gắn kênh lần đầu / cảnh báo đổi kênh
         ua = context_user_agent(fp, browser.version)
         meta = await real_ua_metadata(browser)
 
@@ -523,17 +640,20 @@ class SharedBrowser:
     khởi động, cookie bị nạp lại, hồ sơ trên đĩa bị mở/đóng liên tục.
     Mở lúc bước đầu tiên cần (không cần trình duyệt thì không mở), đóng khi ra khỏi `async with` (lưu cookie 1 lần).
     Tab đã chết (trình duyệt sập giữa chừng) thì bước sau mở lại phiên mới.
+    Plan 3.6: mỗi lần mở phiên mới thì lướt bảng tin 15–45 giây trước khi làm (warmup.warm_up; WARMUP=false để tắt).
 
         async with SharedBrowser(acc) as sb:
             await join_group(acc, url, shared=sb)
             await share_to_group(acc, post_url, group, shared=sb)
     """
 
-    def __init__(self, account, headless: bool = True):
-        self.account, self.headless = account, headless
+    def __init__(self, account, headless: bool = True, warmup: bool = True):
+        self.account, self.headless, self.warmup = account, headless, warmup
         self._cm = None
         self._pc = None
         self.opens = 0
+        self.warmups: list[dict] = []
+        self.reads: list[dict] = []
 
     async def get(self):
         if self._pc is not None and self._pc[0].is_closed():
@@ -543,7 +663,28 @@ class SharedBrowser:
             self._cm = browser_context(self.account, headless=self.headless)
             self._pc = await self._cm.__aenter__()
             self.opens += 1
+            from app.config import get_settings
+            if self.warmup and warmup.ENABLED and get_settings().WARMUP:
+                self.warmups.append(await warmup.warm_up(self._pc[0], label=f"acc {self.account.fb_uid}: "))
         return self._pc
+
+    async def read_more(self) -> dict | None:
+        """Plan 3.7 nuôi acc: gọi SAU KHI việc đã xong và đã ghi DB (job không còn 'running' lâu -> không bị coi là
+        treo). Chỉ đọc trong phiên ĐANG mở (không mở thêm); acc thí điểm + AUTO_WARMUP; acc vừa bị checkpoint /
+        chặn thì thôi. Không bao giờ ném lỗi."""
+        from datetime import datetime, timezone
+        acc = self.account
+        if self._pc is None or self._pc[0].is_closed():
+            return None
+        if not (self.warmup and warmup.ENABLED and warmup.deep_read_enabled_for(acc)):
+            return None
+        until = getattr(acc, "rate_limit_until", None)
+        if getattr(acc, "status", "active") != "active" or (until and until > datetime.now(timezone.utc)):
+            logger.info(f"acc {acc.fb_uid}: nuôi acc bỏ qua — acc không còn active / đang bị giới hạn")
+            return None
+        r = await warmup.deep_read(self._pc[0], warmup.read_targets(acc), label=f"acc {acc.fb_uid}: ")
+        self.reads.append(r)
+        return r
 
     async def _close(self, et, ev, tb):
         cm, self._cm, self._pc = self._cm, None, None

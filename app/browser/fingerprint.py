@@ -116,6 +116,57 @@ def save_profile_db(fb_uid: str, prof: dict) -> dict | None:
         db.close()
 
 
+def save_channel_db(fb_uid: str, channel: str) -> str | None:
+    """R3: ghi kênh vào fingerprint_json nếu acc CHƯA có (2 tiến trình cùng ghi thì bản trước thắng).
+    Trả kênh đang nằm trong DB; lỗi / acc chưa có cấu hình trong DB -> None."""
+    from app.db.session import SessionLocal
+    db = SessionLocal()
+    try:
+        db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        row = db.execute(text(
+            "UPDATE accounts SET fingerprint_json = (fingerprint_json::jsonb || jsonb_build_object('channel', "
+            "CAST(:ch AS text)))::json WHERE fb_uid = :u AND fingerprint_json IS NOT NULL "
+            "AND jsonb_typeof(fingerprint_json::jsonb) = 'object' "
+            "AND NOT jsonb_exists(fingerprint_json::jsonb, 'channel') RETURNING fingerprint_json->>'channel'"),
+            {"ch": channel, "u": str(fb_uid)}).first()
+        if row is None:
+            row = db.execute(text("SELECT fingerprint_json->>'channel' FROM accounts WHERE fb_uid = :u"),
+                             {"u": str(fb_uid)}).first()
+        db.commit()
+        return row[0] if row else None
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Lưu kênh trình duyệt acc {fb_uid} lỗi: {type(e).__name__}: {str(e)[:120]}")
+        return None
+    finally:
+        db.close()
+
+
+def remember_channel(account, fp: dict, channel: str | None) -> dict:
+    """R3: kênh trình duyệt (chrome/chromium) là 1 phần của 'thiết bị' — Chrome và Chromium khác brands, Facebook
+    thấy. Lần mở đầu: gắn kênh vào fingerprint_json (chỉ acc thật trong DB). Đã gắn mà lần này phải mở kênh khác
+    (máy không có kênh đó / BROWSER_CHANNEL ép): giữ kênh cũ trong cấu hình, cảnh báo. Trả cấu hình đang dùng."""
+    had = (fp or {}).get("channel")
+    if not channel or had == channel:
+        return fp
+    if had:
+        logger.warning(f"Acc {account.fb_uid}: cấu hình thiết bị gắn kênh '{had}', lần này mở bằng '{channel}' "
+                       f"(máy không có '{had}' hoặc BROWSER_CHANNEL ép) — Facebook có thể coi là máy mới")
+        return fp
+    if not _is_orm(account):
+        return fp                                   # acc giả (vd check_fingerprint): không ghi gì
+    stored = save_channel_db(account.fb_uid, channel) or channel
+    new = {**fp, "channel": stored}
+    if stored != channel:                           # tiến trình khác vừa gắn kênh khác trước
+        logger.warning(f"Acc {account.fb_uid}: kênh đã gắn '{stored}', lần này mở bằng '{channel}'")
+    try:
+        from sqlalchemy.orm.attributes import set_committed_value
+        set_committed_value(account, "fingerprint_json", new)
+    except Exception:
+        pass
+    return new
+
+
 def ensure_profile(account) -> dict:
     """Cấu hình thiết bị của acc: bản đã lưu; chưa có thì sinh rồi lưu (chỉ với acc thật trong DB)."""
     fp = getattr(account, "fingerprint_json", None) or {}

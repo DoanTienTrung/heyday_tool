@@ -34,6 +34,7 @@ logger.remove()
 logger.add(sys.stderr, level="WARNING",
            filter=lambda r: "fp-check" not in r["message"])   # acc giả không có cookie: cảnh báo "không lưu cookie" là đúng ý
 
+import app.browser.context as ctx
 from app.browser.context import browser_context, ua_major
 from app.browser.fingerprint import accept_language, is_profile, make_profile, real_os
 
@@ -79,6 +80,10 @@ TZ_ALIASES = {"Asia/Saigon": "Asia/Ho_Chi_Minh"}
 UA_PLATFORM_TOKEN = {"Windows": "Windows NT", "Linux": "Linux", "macOS": "Mac OS X"}
 
 
+
+def _brand(b: dict) -> str:
+    return f"{b['brand']}/{b['version']}"          # hàm riêng: Python 3.11 không cho '' lồng trong f'...'
+
 def profile_for(account=None) -> tuple[dict, str]:
     """(cấu hình, nguồn): bản đã lưu của acc, hoặc bản sẽ được sinh cho acc (tất định), hoặc bản mẫu."""
     if account is None:
@@ -116,6 +121,7 @@ async def measure(account=None, headless: bool = True) -> dict:
         data["high_entropy"] = await page.evaluate(HIGH_ENTROPY_JS)
         data["worker"] = await page.evaluate(WORKER_JS)
         data["browser_version"] = context.browser.version if context.browser else None
+    data["channel"] = ctx._working_channel                # kênh vừa mở (R3)
     data["headers"] = {k: v for k, v in headers.items()
                        if k in ("user-agent", "accept-language") or k.startswith("sec-ch-ua")}
     data["fingerprint_json"] = acc.fingerprint_json
@@ -189,6 +195,10 @@ def evaluate(m: dict) -> list[tuple[str, str, str]]:
     if fp.get("os") and fp["os"] != real_os():
         add("WARN", "Hệ điều hành của cấu hình = máy này",
             f"cấu hình sinh trên {fp['os']}, máy này {real_os()} — Facebook có thể coi là máy mới")
+    if fp.get("channel") and m.get("channel"):                 # R3: kênh gắn với acc = kênh mở được trên máy này
+        add("OK" if fp["channel"] == m["channel"] else "WARN", "Kênh trình duyệt = cấu hình",
+            f"cấu hình '{fp['channel']}', mở được '{m['channel']}'"
+            + ("" if fp["channel"] == m["channel"] else " — Chrome/Chromium khác brands, Facebook có thể coi là máy mới"))
 
     # --- màn hình / cửa sổ hợp nhau (Windows: cửa sổ phóng to thò ra ngoài màn hình 8px mỗi bên -> cho phép +16)
     ow, oh = m.get("outer") or [0, 0]
@@ -198,8 +208,14 @@ def evaluate(m: dict) -> list[tuple[str, str, str]]:
     # --- client hints đầy đủ
     pv = he.get("platformVersion")
     if pv is not None:
-        ok_pv = bool(re.fullmatch(r"\d+\.\d+\.\d+", pv))
-        add("OK" if ok_pv else "FAIL", "platformVersion dạng x.y.z", f"'{pv}'" + ("" if ok_pv else " (Chrome thật báo 3 số)"))
+        # Windows/Mac: Chrome thật báo 3 số (vd '19.0.0'); Playwright tự đặt thì ra '10.0' -> lộ.
+        # Linux (đo trong Docker 24/12, plan D.0): Chromium tự báo chuỗi rỗng -> rỗng là đúng.
+        x_y_z = bool(re.fullmatch(r"\d+\.\d+\.\d+", pv))
+        if m.get("ua_platform") == "Linux":
+            ok_pv, why = x_y_z or pv == "", " (Chromium trên Linux báo rỗng)"
+        else:
+            ok_pv, why = x_y_z, " (Chrome thật báo 3 số)"
+        add("OK" if ok_pv else "FAIL", "platformVersion đúng kiểu Chrome thật", f"'{pv}'" + ("" if ok_pv else why))
         hpv = (hdr.get("sec-ch-ua-platform-version") or "").strip('"')
         if hpv:
             add("OK" if hpv == pv else "FAIL", "Header platform-version = JS", f"header '{hpv}', JS '{pv}'")
@@ -224,8 +240,8 @@ def report(m: dict, checks: list) -> str:
     lines = [
         f"Trình duyệt      : {m.get('browser_version')}",
         f"User agent       : {m.get('user_agent')}",
-        f"brands           : {', '.join(f'{b['brand']}/{b['version']}' for b in m.get('brands') or [])}",
-        f"fullVersionList  : {', '.join(f'{b['brand']}/{b['version']}' for b in he.get('fullVersionList') or [])}",
+        f"brands           : {', '.join(_brand(b) for b in m.get('brands') or [])}",
+        f"fullVersionList  : {', '.join(_brand(b) for b in he.get('fullVersionList') or [])}",
         f"platform         : {m.get('ua_platform')} (navigator.platform {m.get('navigator_platform')}), "
         f"platformVersion {he.get('platformVersion')}, {he.get('architecture')}/{he.get('bitness')}",
     ]

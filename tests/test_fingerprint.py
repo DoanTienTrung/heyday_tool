@@ -154,7 +154,7 @@ def test_evaluate_catches(change, expect):
 def test_evaluate_window_and_platform_version_now_fail():
     """2 điểm lạ của 1.1 đã sửa ở 1.2 -> giờ là FAIL nếu quay lại."""
     f = fails({**CLEAN, "outer": [1366, 858], "high_entropy": {"platformVersion": "10.0"}})
-    assert {"Cửa sổ ≤ màn hình", "platformVersion dạng x.y.z"} <= f
+    assert {"Cửa sổ ≤ màn hình", "platformVersion đúng kiểu Chrome thật"} <= f
     # cửa sổ phóng to trên Windows thò ra 8px mỗi bên: +16 vẫn hợp lệ
     assert fails({**CLEAN, "outer": [1382, 784]}) == set()
 
@@ -224,3 +224,13 @@ def test_main_uses_account_fingerprint(db, conn, monkeypatch, tmp_path, capsys):
     assert "đo 1280×720, cần 1280×720" in out and "['en-US', 'en']" in out and "đã lưu trong DB" in out
     assert "KHÔNG ĐẠT" not in out
     assert cf.main(["--account-id", "999999999"]) == 2
+
+
+@pytest.mark.parametrize("os_name, pv, ok", [
+    ("Windows", "19.0.0", True), ("Windows", "10.0", False), ("Windows", "", False),
+    ("Linux", "", True), ("Linux", "6.6.87", True), ("Linux", "10.0", False),          # D.0: Linux báo rỗng
+])
+def test_platform_version_rule_per_os(os_name, pv, ok):
+    m = {**CLEAN, "ua_platform": os_name, "user_agent": ctx.user_agent_for("159.0.8154.113", os_name),
+         "headers": {**CLEAN["headers"], "sec-ch-ua-platform": f'"{os_name}"'}, "high_entropy": {"platformVersion": pv}}
+    assert ("platformVersion đúng kiểu Chrome thật" not in fails(m)) == ok

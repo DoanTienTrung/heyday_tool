@@ -97,6 +97,7 @@ def main():
         if res.success:
             row.posted_at = now
             acc.last_comment_at = now
+            acc.last_action_at = now
             acc.last_used_at = now
             acc.daily_comment_count = (acc.daily_comment_count or 0) + 1
         elif res.status in ("account_checkpoint", "not_logged_in"):

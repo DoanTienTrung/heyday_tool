@@ -6,7 +6,7 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
 - **Bài trong group:** tất cả comment do acc đăng qua trình duyệt.
 
 **Công nghệ**
-- Python 3.13 (`.venv`, Windows, Git Bash / PowerShell).
+- Python 3.13 (`.venv`, Windows, Git Bash / PowerShell). Image Docker cũng 3.13 (`python:3.13-slim`, plan D.2).
 - PostgreSQL trong docker (container `heyday-tool-postgres-1`, cổng 5433), truy cập qua SQLAlchemy.
 - Playwright Chromium, dashboard Streamlit, APScheduler, loguru, pydantic-settings.
 
@@ -14,7 +14,7 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
 - `run.bat`, hoặc `python scripts/run_all.py [--scheduler] [--no-comment] [--no-verify]`. Lệnh này chạy dashboard (cổng 8501), share worker, comment worker và verify worker. Thêm `--scheduler` để chạy thêm phần lấy bài từ Page.
 - Dashboard có 5 tab: Bài viết · Kết quả share · Bình luận · 📥 Báo cáo (tải CSV) · Cài đặt.
 - Cấu hình nằm trong `.env`, đọc qua `app/config.py` → `get_settings()`.
-- Chưa dùng Alembic. Đổi bảng bằng các script `scripts/migrate_*.py` (lệnh `ALTER ... IF NOT EXISTS`). Máy mới phải chạy đủ các script này (mới nhất: `migrate_browser_gate.py`, 23/12 — trước đó `migrate_cookie_ts.py`).
+- Chưa dùng Alembic. Đổi bảng bằng các script `scripts/migrate_*.py` (lệnh `ALTER ... IF NOT EXISTS`). Máy mới phải chạy đủ các script này (mới nhất: `migrate_proxy_prev.py` và `migrate_trial_ok.py`, 24/12 — trước đó `migrate_last_action.py`, `migrate_browser_gate.py`, `migrate_cookie_ts.py`).
 
 ## 2. Quy tắc làm việc với mình (bắt buộc)
 - Trả lời bằng **tiếng Việt**.
@@ -22,7 +22,7 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
 - Khi xin duyệt, đặt câu hỏi ở **đoạn cuối, tách riêng**, ghi rõ việc gì và làm trên cái gì.
 - **Không đọc `.env` / `.env.example`**, không `git push`. Kiểm tra cấu hình chỉ qua `get_settings()`, không in giá trị bí mật. File `.env*` cần sửa thì để mình tự sửa.
 - **Không tự làm thao tác Facebook thật**: share, join, đổi tên, comment, kể cả đăng nhập để kiểm tra. Lệnh nào đụng tới Facebook thì đưa mình tự chạy.
-- **Bảo mật:** không in mật khẩu, cookie, token hay mật khẩu proxy; phải che đi. Các file nhạy cảm:
+- **Bảo mật:** không in mật khẩu, cookie, token hay mật khẩu proxy; phải che đi. Log, cột lỗi trong DB và dashboard đã tự che qua `app/redact.py` (plan 5.4b); `print()` thì không — in lỗi/đối tượng ra màn hình thì bọc `redact(...)`. Các file nhạy cảm:
   - `test/proxies_ok.txt`, `test/01-TAI-KHOAN-UID-COOKIE-PROXY.txt`, `test/proxy_backup_acc4.json`
   - `sessions/proxies.txt`
   - `sessions/profiles/` (hồ sơ trình duyệt từng acc, chứa cookie đăng nhập — từ plan 1.3)
@@ -36,7 +36,7 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
 - **Thao tác Facebook thật tạm dừng từ 23/12.** Muốn làm lại thì hỏi mình trước, và lệnh nào đụng Facebook thì vẫn do mình tự chạy.
   - Lý do: 3 acc dùng proxy `59.153.x.x` bị mất phiên (#9 chết cookie, #4 bị đăng xuất, #2 dính checkpoint khi mở group).
   - **Đã chốt (23/12): bỏ hẳn proxy `59.153.x.x`.**
-    - Acc #12 đã được chuyển sang proxy Webshare dự phòng `2.57.20.2:6983`. Proxy này đã kiểm tra sống qua api.ipify.org. Bộ đăng nhập lấy từ `test/proxies_ok.txt`; bộ trong `sessions/proxies.txt` cho proxy này không dùng được.
+    - Acc #12 đã được chuyển sang proxy Webshare dự phòng (địa chỉ trong `test/proxies_ok.txt`, không ghi ở đây). Proxy này đã kiểm tra sống qua api.ipify.org. Bộ đăng nhập lấy từ `test/proxies_ok.txt`; bộ trong `sessions/proxies.txt` cho proxy này không dùng được.
     - Proxy cũ của #12 được lưu ở `C:\DoANNganh\heyday-backups\acc12_proxy_old.json`.
     - **Chưa kiểm tra #12 đăng nhập qua IP mới.** Mình sẽ tự chạy `python scripts/open_acc_browser.py --account-id 12` trước khi giao việc cho #12.
   - Acc #2 và #9 vẫn còn gắn `59.153.x.x` trong DB. Worker bỏ qua 2 acc này vì đang `checkpoint` / `paused`. Nếu dùng lại #9 thì phải đổi proxy trước. Không gắn `59.153.x.x` cho acc nào khác.
@@ -75,12 +75,18 @@ Tool lấy bài mới từ Facebook Page HeyDay rồi dùng nhiều acc Facebook
   - `scripts/rename_accounts.py` (có `--uids`).
   - `scripts/open_acc_browser.py`: mở Chrome bằng cookie và proxy của acc, không tự bấm gì. Lỡ tắt Chrome bằng dấu X hoặc bấm Ctrl+C thì script báo gọn và không đổi trạng thái acc.
   - `scripts/verify_pending_shares.py`.
-- **Test:** 280 pytest trong `tests/`, chạy trên DB dev bên trong transaction rồi huỷ hết, không để lại dữ liệu.
+  - Nuôi acc (3.7) đã có code nhưng **tắt**: muốn thí điểm thì đặt trong `.env` `AUTO_WARMUP=true` và `AUTO_WARMUP_ACCOUNTS=12,15` (id acc), rồi theo dõi ≥ 7 ngày như mục "Nuôi acc" trong plan. Log mỗi phiên có dòng "nuôi acc: N trang [...]".
+  - `scripts/check_accounts.py` (R9): bảng PASS/WARN/FAIL sức khoẻ từng acc (trạng thái, cookie, hồ sơ, thiết bị, proxy, múi giờ, trùng IP). Chỉ đọc, không vào Facebook; mặc định gọi ipinfo.io qua proxy, `--offline` thì không gọi mạng, `--browser` đo thêm dấu vân tay trên trang giả. Chạy trước mỗi lần test thật.
+- **Test:** 613 pytest trong `tests/`, chạy trên DB dev bên trong transaction rồi huỷ hết, không để lại dữ liệu.
 
 ## 5. Chạy test
+Cài đặt, chạy, cập nhật, sao lưu/khôi phục trên máy 24/7: xem **`docs/DEPLOY.md`** (D.3).
 ```
-pytest                               # 280 test, khoảng 4 phút
-pytest -m "not browser and not slow" # 245 test, khoảng 5–10 giây
+pytest                               # 613 test, khoảng 3–6 phút
+pytest -m "not browser and not slow" # 566 test, khoảng 15–30 giây
+# Trong Docker Linux (plan D.0; không gắn sessions/, test/):
+docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test build tests
+docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test run --rm tests
 ```
 - Tắt `run_all` trước khi chạy test, vì một số test khoá bảng `accounts`/`groups` vài giây.
 - Dữ liệu tạo trong fixture phải `db.commit()` vào savepoint. Nếu không, các lệnh `db.rollback()` trong code sẽ xoá mất dữ liệu đó.

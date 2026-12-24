@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import or_
 
+from app.ai.comment_gen import wants_tag
 from app.db.models import Account, Comment, Group, Post, Share
 from app.strategies.api_comment import GraphError, _graph, tag_match
 from app.workers import group_membership as gm
@@ -79,7 +80,7 @@ def verify_comment(db, c: Comment) -> tuple[str, str]:
         c.status = "hidden"
     else:
         c.status = "posted"
-    if tag_ok is not None:
+    if tag_ok is not None and wants_tag(c.content):      # comment của Page không tag: giữ None
         c.tag_succeeded = tag_ok
     c.error_message = f"kiểm tra {now.astimezone(VN_TZ):%d/%m %H:%M}: {note}"[:500]
     return verdict, note
@@ -133,7 +134,7 @@ def apply_viewer_result(c: Comment, res, viewer: Account, now: datetime) -> str:
     c.verify_attempts = (c.verify_attempts or 0) + 1
     if res.verdict == "visible":
         c.status, c.verified_at = "posted", now
-        if res.tag_ok is not None:
+        if res.tag_ok is not None and wants_tag(c.content):
             c.tag_succeeded = res.tag_ok
     elif res.verdict == "not_visible":
         c.verified_at = now

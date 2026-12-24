@@ -1,0 +1,22 @@
+# Chạy test trong Docker Linux (plan D.0) — KHÔNG mở Facebook, KHÔNG gắn sessions/ và test/ (cookie, proxy).
+# Dùng chung container postgres của docker-compose.yml; test chạy trong giao dịch rồi huỷ như khi chạy trên máy.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml build tests
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm tests                       # toàn bộ test
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm tests python scripts/check_fingerprint.py
+services:
+  tests:
+    build:
+      context: .
+      args:
+        DEV: "1"
+    image: heyday-tool-tests
+    profiles: ["test"]               # `docker compose up` thường không bật service này
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      PYTHONIOENCODING: utf-8
+    command: pytest -q -p no:cacheprovider

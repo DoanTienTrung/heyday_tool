@@ -15,7 +15,7 @@ def test_dashboard_renders(engine, monkeypatch):
         assert any(name in lb for lb in labels), labels
     md = " ".join(m.value for m in at.markdown)
     for part in ("Tất cả comment", "Kiểm tra lại comment trên bài Page", "Kiểm tra bằng acc khác", "Proxy của acc",
-                 "Báo cáo share + comment"):
+                 "Báo cáo share + comment", "Thêm acc", "Đổi proxy cho acc"):
         assert part in md, part
     # có comment của acc cần kiểm tra thì có nút gửi yêu cầu, ngược lại có dòng báo không có
     btns = [b.label for b in at.button]

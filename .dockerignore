@@ -2,7 +2,9 @@
 .env
 .venv
 .git
-__pycache__
-*.pyc
+# ** = mọi thư mục con (không có ** thì chỉ khớp thư mục gốc — D.2: .pyc biên dịch trên Windows lọt vào image 3.13)
+**/__pycache__
+**/*.pyc
+.pytest_cache
 sessions
 test

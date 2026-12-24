@@ -16,9 +16,9 @@ P2 = {"server": "http://10.2.2.2:7000", "username": "u2", "password": "pw2"}
 P_DEAD = {"server": "http://10.9.9.9:9000", "username": "u9", "password": "pw9"}
 
 INFO = {
-    "10.1.1.1:6000": {"ok": True, "ip": "42.1.92.100", "country": "VN", "city": "Hanoi", "region": "Hanoi",
+    "10.1.1.1:6000": {"ok": True, "ip": "203.0.113.50", "country": "VN", "city": "Hanoi", "region": "Hanoi",
                       "org": "AS7552 Viettel", "timezone": "Asia/Saigon", "ms": 300},
-    "10.2.2.2:7000": {"ok": True, "ip": "23.229.19.94", "country": "US", "city": "Dallas", "region": "Texas",
+    "10.2.2.2:7000": {"ok": True, "ip": "198.51.100.50", "country": "US", "city": "Dallas", "region": "Texas",
                       "org": "AS1 Webshare", "timezone": "America/Chicago", "ms": 500},
 }
 
@@ -109,13 +109,13 @@ def test_planned_profile():
     now = datetime(2026, 12, 23, tzinfo=timezone.utc)
     acc = SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json={})
     vn = cp.planned_profile(acc, INFO["10.1.1.1:6000"], now)
-    assert vn["timezone"] == "Asia/Ho_Chi_Minh" and vn["country"] == "VN" and vn["proxy_ip"] == "42.1.92.100"
+    assert vn["timezone"] == "Asia/Ho_Chi_Minh" and vn["country"] == "VN" and vn["proxy_ip"] == "203.0.113.50"
     assert vn["version"] and vn["screen"]                                  # chưa có cấu hình -> sinh luôn
+    vn = {**vn, "languages": ["vi-VN", "vi"], "locale": "vi-VN"}       # cố định (ngôn ngữ sinh ra tuỳ hệ điều hành máy chạy)
     us = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=vn), INFO["10.2.2.2:7000"], now)
     assert us["timezone"] == "America/Chicago" and us["languages"][0] == us["locale"] == "vi-VN"
     assert {k: us[k] for k in ("screen", "width", "height")} == {k: vn[k] for k in ("screen", "width", "height")}
-    assert cp.describe_change(vn, us) == "múi giờ Asia/Ho_Chi_Minh → America/Chicago; thêm ngôn ngữ en-US,en" or \
-        cp.describe_change(vn, us) == "múi giờ Asia/Ho_Chi_Minh → America/Chicago; thêm ngôn ngữ en"
+    assert cp.describe_change(vn, us) == "múi giờ Asia/Ho_Chi_Minh → America/Chicago; thêm ngôn ngữ en-US,en"
     assert cp.describe_change(vn, vn, generated=True) == "sinh cấu hình thiết bị"        # IP VN: chỉ sinh, không thêm gì
     assert cp.describe_change(vn, vn) == "không đổi cấu hình"
 
@@ -164,8 +164,8 @@ def test_main_dry_run_writes_nothing(env, capsys):
     calls = []
     assert cp.main(["--status", "active"], fetch=fake_fetch(calls)) == 0
     out = capsys.readouterr().out
-    assert "42.1.92.100" in out and "CHẾT" in out and "Chạy thử" in out
-    assert "Cảnh báo:" in out and "đi IP nước ngoài (US, 23.229.19.94)" in out     # cảnh báo theo kết quả vừa kiểm tra
+    assert "203.0.113.50" in out and "CHẾT" in out and "Chạy thử" in out
+    assert "Cảnh báo:" in out and "đi IP nước ngoài (US, 198.51.100.50)" in out     # cảnh báo theo kết quả vừa kiểm tra
     assert SECRET_PW not in out and SECRET_USER not in out and "pw9" not in out
     assert all(_fp(db, a.fb_uid) == {} for a in accs)
 

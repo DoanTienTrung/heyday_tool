@@ -26,13 +26,17 @@ from loguru import logger
 from sqlalchemy import update
 
 from app.config import get_settings
+from app.redact import redact
 from app.db.models import Account, Comment, Group, Post, Share
 from app.db.session import SessionLocal
 from app.browser.context import SharedBrowser
+from app.browser.session_gate import AccountBusy
 from app.browser.fb_join import join_group
 from app.browser.fb_share import share_to_group
 from app.browser.fb_verify import check_share_status, group_post_url, record_verify
-from app.scheduler.dispatcher import reset_daily_if_needed, record_share_outcome, OK_STATUSES
+from app.scheduler.dispatcher import (actions_left, reset_daily_if_needed, record_share_outcome, rest_until,
+                                      OK_STATUSES)
+from app.scheduler import active_hours
 from app.workers import group_membership
 
 POLL_SECONDS = 10
@@ -64,7 +68,7 @@ def _handle_network_error(share, msg: str, where: str, tag: str) -> None:
     if NETWORK_RETRY_MARK not in (share.error_message or ""):
         share.status = "pending"
         share.claimed_at = None
-        share.scheduled_at = _now() + timedelta(minutes=NETWORK_RETRY_MINUTES)
+        share.scheduled_at = active_hours.clamp(_now() + timedelta(minutes=NETWORK_RETRY_MINUTES))
         share.error_message = f"{NETWORK_RETRY_MARK} {where}: {msg}"
         logger.warning(f"{tag} → lỗi mạng khi {where}, chạy lại lúc "
                        f"{share.scheduled_at.astimezone(timezone(timedelta(hours=7))):%H:%M} ({msg})")
@@ -72,6 +76,22 @@ def _handle_network_error(share, msg: str, where: str, tag: str) -> None:
         share.status = "network_error"
         share.error_message = f"{NETWORK_RETRY_MARK} lần 2 vẫn lỗi mạng khi {where}: {msg}"
         logger.warning(f"{tag} → network_error (lần 2 vẫn lỗi mạng khi {where})")
+
+
+def _defer(share, ready: datetime, note: str, tag: str) -> None:
+    """Trả việc về 'pending', chạy lại lúc `ready` (note mang dấu dời lịch của group_membership).
+    Giữ dấu 'đã thử lại do lỗi mạng' (nếu có) để không được thử lại thêm lần nữa."""
+    mark = NETWORK_RETRY_MARK + " " if NETWORK_RETRY_MARK in (share.error_message or "") else ""
+    share.status = "pending"
+    share.claimed_at = None
+    share.scheduled_at = active_hours.clamp(ready)    # plan 3.3: không dời vào đêm
+    share.error_message = mark + note
+    logger.info(f"{tag} → {note}")
+
+
+def _defer_after_join(share, ready: datetime, tag: str) -> None:
+    """Plan 3.4: acc mới vào group -> chạy lại lúc đủ JOIN_TO_ACTION_HOURS."""
+    _defer(share, ready, group_membership.wait_note(ready), tag)
 
 
 def _mark_account_blocked(acc, share, note: str, tag: str) -> None:
@@ -104,6 +124,8 @@ def claim_job(db, post_id: int | None = None) -> Share | None:
     - FOR UPDATE SKIP LOCKED: 2 worker không nhận trùng 1 dòng.
     - Khoá thêm dòng Account rồi kiểm tra lại: 2 worker không dùng chung 1 acc (cùng cookie/session).
     """
+    if not active_hours.can_start():         # plan 3.3: đêm (hoặc sát giờ nghỉ — 3.6) -> acc không làm gì
+        return None
     q = db.query(Share).filter(Share.status == "pending", Share.scheduled_at <= _now())
     if post_id is not None:
         q = q.filter(Share.post_id == post_id)
@@ -149,14 +171,60 @@ async def process_job(db, share: Share, name: str) -> None:
         db.commit()
         logger.warning(f"{tag} → skipped")
         return
+    if actions_left(db, acc) <= 0:            # plan 3.2: trần tổng share + comment + vào group / ngày
+        share.status = "skipped"
+        share.error_message = f"acc đã đủ {s.MAX_ACTIONS_PER_ACC_DAY} thao tác hôm nay (share + comment + vào group)"
+        db.commit()
+        logger.warning(f"{tag} → skipped ({share.error_message})")
+        return
+    rest = rest_until(acc)                    # plan 3.2: chưa nghỉ đủ từ thao tác gần nhất -> dời, không mở trình duyệt
+    if rest:
+        # mới vào group thì chờ 3.4 thường dài hơn -> dời 1 lần tới mốc muộn hơn (khỏi dời 2 lần)
+        wait = (group_membership.action_ready_at(db, acc.id, grp.id)
+                if group_membership.is_member(db, acc.id, grp.id) else None)
+        if wait and wait > rest:
+            _defer_after_join(share, wait, tag)
+        else:
+            _defer(share, rest, group_membership.rest_note(rest), tag)
+        db.commit()
+        return
     db.commit()   # nhả transaction trước khi mở browser
 
     # Plan 1.4: vào group → share → xác minh trong CÙNG 1 phiên trình duyệt (trước đây mở/đóng 3 lần)
-    async with SharedBrowser(acc) as sb:
-        await _join_share_verify(db, share, acc, grp, post, tag, sb)
+    try:
+        async with SharedBrowser(acc) as sb:
+            await _join_share_verify(db, share, acc, grp, post, tag, sb)
+            db.commit()                    # kết quả đã ghi trước khi đọc thêm (3.7) -> job không bị coi là treo
+            await sb.read_more()           # plan 3.7 nuôi acc (mặc định tắt) — cùng phiên, chỉ đọc
+    except AccountBusy as e:
+        # R1/R2: acc đang được mở ở chỗ khác (chờ cổng quá lâu / hồ sơ bị trình duyệt khác giữ) -> dời 30–60 phút
+        # (không phải lỗi, không mở trình duyệt khác)
+        db.rollback()
+        ready = group_membership.gate_retry_at()
+        _defer(share, ready, group_membership.gate_note(ready, getattr(e, "why", "")), tag)
+        db.commit()
 
 
 async def _join_share_verify(db, share: Share, acc: Account, grp: Group, post: Post, tag: str, sb) -> None:
+    # --- Giới hạn xin vào group / ngày (plan 3.5) — như luồng comment (group_membership.ensure_member).
+    # Dispatcher đã chia suất lúc xếp lịch, nhưng tới giờ chạy suất có thể đã bị dùng (comment worker xin vào group,
+    # bài khác xếp trước đó) -> kiểm lại ngay trước khi bấm. Đã là thành viên (theo DB) thì không tốn suất.
+    # --- Plan 3.4: đã vào group nhưng chưa đủ JOIN_TO_ACTION_HOURS -> dời lịch, KHÔNG mở trình duyệt.
+    member = group_membership.is_member(db, acc.id, grp.id)
+    ready = group_membership.action_ready_at(db, acc.id, grp.id) if member else None
+    if ready:
+        _defer_after_join(share, ready, tag)
+        db.commit()
+        return
+
+    if not member and group_membership.join_quota_left(db, acc.id) <= 0:
+        share.status = "join_limit"
+        share.error_message = (f"acc đã bấm tham gia {get_settings().MAX_DAILY_JOIN_PER_ACC} group hôm nay "
+                               f"— không xin vào '{grp.name}'")
+        db.commit()
+        logger.warning(f"{tag} → join_limit (hết suất xin vào group hôm nay)")
+        return
+
     # --- Join ---
     logger.info(f"{tag} → join")
     jr = await join_group(acc, grp.url, shared=sb)
@@ -170,6 +238,11 @@ async def _join_share_verify(db, share: Share, acc: Account, grp: Group, post: P
         grp.join_status = "joined"
         if grp.status == "candidate":
             grp.status = "active"
+        ready = group_membership.action_ready_at(db, acc.id, grp.id)   # vừa bấm tham gia -> chờ rồi mới share
+        if ready:
+            _defer_after_join(share, ready, tag)
+            db.commit()
+            return
         db.commit()
     elif jstatus == "checkpoint":
         share.join_status = "failed"
@@ -234,6 +307,7 @@ async def _join_share_verify(db, share: Share, acc: Account, grp: Group, post: P
         share.shared_at = now
         share.error_message = result.get("error")
         acc.last_share_at = now
+        acc.last_action_at = now              # mốc nghỉ chung (plan 3.2)
         acc.last_used_at = now
         acc.daily_share_count = (acc.daily_share_count or 0) + 1
         grp.last_share_at = now
@@ -264,11 +338,19 @@ async def worker_loop(name: str | None = None, stop_when_idle: bool = False,
             n = recover_stale(db)
             if n:
                 logger.warning(f"[{name}] trả {n} job treo về pending")
+            n = active_hours.push_to_morning(db, Share)      # plan 3.3: đêm -> việc đến hạn dời sang sáng
+            if n:
+                logger.info(f"[{name}] ngoài giờ hoạt động ({active_hours.describe()}) — dời {n} share sang "
+                            f"{active_hours.next_start().astimezone(active_hours.VN_TZ):%H:%M %d/%m}")
 
             share = claim_job(db, post_id)
             if share is None:
                 if stop_when_idle and not has_unfinished(db, post_id):
                     logger.info(f"🛑 {name}: hết việc, thoát")
+                    return
+                if stop_when_idle and not active_hours.is_active():   # --once lúc đêm: đừng treo tới sáng
+                    logger.info(f"🛑 {name}: ngoài giờ hoạt động ({active_hours.describe()}), việc còn lại chạy "
+                                f"từ {active_hours.next_start().astimezone(active_hours.VN_TZ):%H:%M %d/%m} — thoát")
                     return
                 db.close()
                 await asyncio.sleep(POLL_SECONDS)
@@ -280,7 +362,7 @@ async def worker_loop(name: str | None = None, stop_when_idle: bool = False,
                 logger.exception(f"[{name}] share#{share.id} lỗi")
                 db.rollback()
                 db.execute(update(Share).where(Share.id == share.id).values(
-                    status="error", error_message=str(e)[:250]))
+                    status="error", error_message=redact(str(e))[:250]))
                 db.commit()
         finally:
             db.close()

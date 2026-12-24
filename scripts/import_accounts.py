@@ -1,113 +1,87 @@
-"""Import 15 acc alive từ file test/01-... vào DB."""
-import json
+"""
+Nhập acc Facebook mới từ file (plan 4.1). MẶC ĐỊNH CHỈ XEM TRƯỚC — thêm --apply mới ghi DB.
+
+    python scripts/import_accounts.py --file acc_moi.txt                              # xem trước, không ghi
+    python scripts/import_accounts.py --file acc_moi.txt --format "uid|pass|2fa|email|cookie|proxy"
+    python scripts/import_accounts.py --file acc_moi.txt --check-proxy                # + gọi ipinfo.io qua proxy
+    python scripts/import_accounts.py --file acc_moi.txt --check-proxy --apply        # ghi các dòng hợp lệ
+
+Cột: uid cookie proxy pass 2fa email email_pass name (- = bỏ qua). Mặc định "uid|cookie|proxy".
+Acc mới ở trạng thái 'paused' — mở thử (scripts/open_acc_browser.py) được rồi mới bật active trên dashboard.
+Không bao giờ in cookie, mật khẩu, 2FA hay user/mật khẩu proxy. Không đụng Facebook (--check-proxy chỉ gọi ipinfo.io).
+"""
+import argparse
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.db.session import SessionLocal
-from app.db.models import Account
+from loguru import logger
 
-INPUT_FILE = Path("test/01-TAI-KHOAN-UID-COOKIE-PROXY.txt")
+logger.remove()
+logger.add(sys.stderr, level="WARNING")
 
-# Bỏ 2 acc: acc109 (checkpoint) + acc127 (trùng proxy với acc124)
-SKIP_UIDS = {
-    "61597119028461",  # acc109 — checkpoint
-    "61597013847961",  # acc127 — trùng proxy
-}
+from app import accounts_import as ai   # noqa: E402
+from app.redact import redact          # noqa: E402
 
-
-def parse_cookie_string(cookie_str: str) -> list[dict]:
-    """'key1=val1; key2=val2; ...' → list dict (Playwright format)."""
-    cookies = []
-    for part in cookie_str.split(";"):
-        part = part.strip()
-        if not part or "=" not in part:
-            continue
-        name, value = part.split("=", 1)
-        cookies.append({
-            "name": name.strip(),
-            "value": value.strip(),
-            "domain": ".facebook.com",
-            "path": "/",
-        })
-    return cookies
+SHOW = ("dòng", "uid", "tên", "cookie", "proxy", "IP", "mật khẩu", "2FA", "kết quả")
 
 
-def parse_proxy(proxy_str: str) -> str:
-    """'host:port:user:pass' → JSON string {server, username, password}."""
-    parts = proxy_str.split(":")
-    if len(parts) != 4:
-        raise ValueError(f"Proxy sai format: {proxy_str}")
-    host, port, user, pwd = parts
-    return json.dumps({
-        "server": f"http://{host}:{port}",
-        "username": user,
-        "password": pwd,
-    })
+def report(rows) -> str:
+    lines = []
+    for p in ai.preview_rows(rows):
+        lines.append("  ".join(f"{k}={p[k]}" for k in SHOW))
+        if p["lưu ý"]:
+            lines.append(f"      lưu ý: {p['lưu ý']}")
+    return redact("\n".join(lines))
 
 
-def main():
-    if not INPUT_FILE.exists():
-        print(f"❌ Không tìm thấy {INPUT_FILE}")
-        return
+def main(argv=None, fetch=None) -> int:
+    ap = argparse.ArgumentParser(description="Nhập acc Facebook mới (mặc định chỉ xem trước)")
+    ap.add_argument("--file", required=True, help="file acc, mỗi dòng 1 acc")
+    ap.add_argument("--format", default=ai.DEFAULT_FORMAT, help=f'thứ tự cột, mặc định "{ai.DEFAULT_FORMAT}"')
+    ap.add_argument("--sep", default="|", help="ký tự ngăn cột (mặc định |)")
+    ap.add_argument("--check-proxy", action="store_true", help="gọi ipinfo.io qua từng proxy (sống/chết, IP, nước)")
+    ap.add_argument("--apply", action="store_true", help="ghi các dòng hợp lệ vào DB (trạng thái paused)")
+    args = ap.parse_args(argv)
 
-    db = SessionLocal()
-    inserted = 0
-    skipped = 0
-    failed = 0
-
+    path = Path(args.file)
+    if not path.exists():
+        print(f"❌ Không thấy file {path}")
+        return 2
     try:
-        for line_no, line in enumerate(INPUT_FILE.read_text(encoding="utf-8").splitlines(), 1):
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split("|")
-            if len(parts) != 3:
-                print(f"⚠️  Dòng {line_no}: không đúng 3 phần — bỏ qua")
-                continue
+        rows = ai.parse_text(path.read_text(encoding="utf-8-sig"), args.format, args.sep)
+    except ai.FormatError as e:
+        print(f"❌ --format sai: {e}")
+        return 2
+    if not rows:
+        print("File không có dòng acc nào.")
+        return 1
 
-            uid, cookie_str, proxy_str = (p.strip() for p in parts)
-
-            if uid in SKIP_UIDS:
-                print(f"⏭️  Bỏ qua {uid} (SKIP_UIDS)")
-                skipped += 1
-                continue
-
-            # Check đã có trong DB chưa
-            existing = db.query(Account).filter(Account.fb_uid == uid).first()
-            if existing:
-                print(f"⏭️  {uid} đã có trong DB — skip")
-                skipped += 1
-                continue
-
-            try:
-                cookies = parse_cookie_string(cookie_str)
-                proxy_json = parse_proxy(proxy_str)
-
-                acc = Account(
-                    fb_uid=uid,
-                    display_name=f"acc_{uid[-6:]}",
-                    cookies_json=cookies,
-                    proxy_url=proxy_json,
-                    fingerprint_json={},   # để trống — dùng default
-                    status="active",
-                )
-                db.add(acc)
-                db.flush()
-                inserted += 1
-                print(f"✅ Insert {uid}  ({len(cookies)} cookies)")
-            except Exception as e:
-                print(f"❌ Lỗi {uid}: {e}")
-                db.rollback()
-                failed += 1
-
-        db.commit()
-        print(f"\n📊 Kết quả: {inserted} insert | {skipped} skip | {failed} lỗi")
-        print(f"📊 Tổng acc trong DB: {db.query(Account).count()}")
+    from app.db.session import SessionLocal
+    db = SessionLocal()
+    try:
+        ai.validate(db, rows)
+        if args.check_proxy:
+            ai.check_proxies(db, rows, **({"fetch": fetch} if fetch else {}))
+        print(report(rows))
+        good = [r for r in rows if r.ok]
+        print(f"\n{len(rows)} dòng: {len(good)} hợp lệ, {len(rows) - len(good)} lỗi"
+              + ("" if args.check_proxy else " · chưa kiểm proxy (thêm --check-proxy)"))
+        if not args.apply:
+            print("Chỉ xem trước — chưa ghi gì. Thêm --apply để nhập các dòng hợp lệ.")
+            return 0
+        if not good:
+            print("Không có dòng hợp lệ để nhập.")
+            return 1
+        created = ai.import_rows(db, rows)
+        print(f"✅ Đã nhập {len(created)} acc (trạng thái {ai.NEW_STATUS}): "
+              + ", ".join(f"#{a.id} {a.display_name}" for a in created))
+        print("Tiếp theo: mở thử từng acc (scripts/open_acc_browser.py) rồi bật active trên dashboard.")
+        return 0
     finally:
         db.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

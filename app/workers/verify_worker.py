@@ -22,8 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from loguru import logger
 
 from app.db.models import Account, Group, Post, Setting, Share
+from app.redact import redact
 from app.db.session import SessionLocal
 from app.browser.fb_verify import check_share_status, record_verify, FINAL_VERDICTS
+from app.browser.session_gate import AccountBusy
 from app.scheduler.dispatcher import record_share_outcome
 from app.strategies.comment_verify import verify_post_with_viewer
 from app.workers.verify_requests import CMT_PREFIX, KEY_PREFIX, now_iso as _now_iso
@@ -88,6 +90,10 @@ async def _process_comments(db, req: Setting, check=None) -> None:
     db.commit()
 
 
+GATE_BUSY_MSG = ("Acc đang được mở ở chỗ khác (worker đang share/comment hoặc đang mở tay) — "
+                 "đợi phiên đó xong rồi bấm kiểm tra lại")
+
+
 async def worker_loop(stop_when_idle: bool = False) -> None:
     logger.info("🚀 verify_worker khởi động")
     while True:
@@ -102,10 +108,16 @@ async def worker_loop(stop_when_idle: bool = False) -> None:
                 continue
             try:
                 await (_process_comments(db, req) if req.key.startswith(CMT_PREFIX) else _process(db, req))
+            except AccountBusy as e:
+                # R1/R2: kiểm tra do người bấm -> báo dễ hiểu để bấm lại (không dời lịch: người đang chờ kết quả)
+                logger.warning(f"verify: {e}")
+                db.rollback()
+                req.value = {**(req.value or {}), "status": "error", "error": GATE_BUSY_MSG}
+                db.commit()
             except Exception as e:
                 logger.exception("verify lỗi")
                 db.rollback()
-                req.value = {**(req.value or {}), "status": "error", "error": str(e)[:200]}
+                req.value = {**(req.value or {}), "status": "error", "error": redact(str(e))[:200]}
                 db.commit()
         finally:
             db.close()

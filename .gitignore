@@ -33,3 +33,6 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Kế hoạch làm việc nội bộ — chỉ giữ trên máy, không đưa lên repo
+docs/plan.md

@@ -1,5 +1,6 @@
 """
 Test discovery group public từ 1 acc + 1 keyword.
+    python scripts/test_discovery.py "du học Canada" [account_id]   # không ghi id = acc active đầu tiên
 Insert group tìm được vào DB với status='candidate'.
 """
 import asyncio
@@ -22,8 +23,7 @@ async def main():
 
     db = SessionLocal()
     try:
-        # Ưu tiên acc03 (proxy 42.1.92.100 vẫn sống)
-        acc = db.query(Account).filter(Account.fb_uid == "61596722406291").first()
+        acc = db.get(Account, int(sys.argv[2])) if len(sys.argv) > 2 else None
         if not acc:
             acc = db.query(Account).filter(Account.status == "active").order_by(Account.id).first()
         if not acc:

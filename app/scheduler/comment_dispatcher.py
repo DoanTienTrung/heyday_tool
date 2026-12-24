@@ -9,8 +9,10 @@ Với mỗi bài cần comment (posts.comment_status IS NULL, bài còn mới):
   - Tạo Comment(status='pending') có scheduled_at giãn cách, nối tiếp hàng đợi comment.
   - posts.comment_status = 'dispatched'; finalize_comment_posts() chuyển 'done' khi mọi comment xong.
 
-Chọn acc: active, hết rate limit, hết cooldown comment (last_comment_at), chưa chạm MAX_DAILY_COMMENT_PER_ACC,
-chưa comment bài này, không có comment pending/running khác (acc đang bận) -> 2 bài liên tiếp không trùng acc.
+Chọn acc: active, hết rate limit, nghỉ đủ ACCOUNT_COOLDOWN_HOURS từ thao tác gần nhất (last_action_at: share,
+comment hay bấm tham gia — mốc nghỉ chung, plan 3.2), chưa chạm MAX_DAILY_COMMENT_PER_ACC và MAX_ACTIONS_PER_ACC_DAY,
+chưa comment bài này, không có comment pending/running khác và không có share sắp chạy (acc đang bận)
+-> 2 bài liên tiếp không trùng acc.
 """
 import random
 from datetime import datetime, timedelta, timezone
@@ -21,7 +23,8 @@ from sqlalchemy import func, or_
 from app.ai.comment_cache import pick_comments
 from app.config import get_settings
 from app.db.models import Account, Comment, Group, Post, Share
-from app.scheduler.dispatcher import VN_TZ, reset_daily_if_needed
+from app.scheduler.dispatcher import VN_TZ, actions_left, busy_with_share, reset_daily_if_needed
+from app.scheduler import active_hours
 from app.workers import group_membership as gm
 
 ACTIVE_COMMENT_STATUSES = ("pending", "running")
@@ -42,7 +45,7 @@ def select_comment_accounts(db, post: Post, n: int) -> list[Account]:
     if n <= 0:
         return []
     now = _now()
-    cooldown_edge = now - timedelta(hours=s.COMMENT_ACCOUNT_COOLDOWN_HOURS)
+    cooldown_edge = now - timedelta(hours=s.ACCOUNT_COOLDOWN_HOURS)     # mốc nghỉ chung (plan 3.2)
     used = db.query(Comment.account_id).filter(Comment.post_id == post.id, Comment.account_id.isnot(None))
     busy = db.query(Comment.account_id).filter(Comment.status.in_(ACTIVE_COMMENT_STATUSES),
                                                Comment.account_id.isnot(None))
@@ -50,8 +53,9 @@ def select_comment_accounts(db, post: Post, n: int) -> list[Account]:
         Account.status == "active",
         ~Account.id.in_(used),
         ~Account.id.in_(busy),
+        ~Account.id.in_(busy_with_share(db)),     # sắp share -> không xếp comment sát ngay
         or_(Account.rate_limit_until.is_(None), Account.rate_limit_until < now),
-        or_(Account.last_comment_at.is_(None), Account.last_comment_at < cooldown_edge),
+        or_(Account.last_action_at.is_(None), Account.last_action_at < cooldown_edge),
     )
     members: set[int] = set()
     if post.source == GROUP_SOURCE:
@@ -66,15 +70,15 @@ def select_comment_accounts(db, post: Post, n: int) -> list[Account]:
     ok = []
     for a in q.all():
         reset_daily_if_needed(a, now)
-        if (a.daily_comment_count or 0) >= s.MAX_DAILY_COMMENT_PER_ACC:
+        if (a.daily_comment_count or 0) >= s.MAX_DAILY_COMMENT_PER_ACC or actions_left(db, a, now) <= 0:
             continue
         # bài group: acc chưa vào group chỉ được chọn khi còn lượt join hôm nay (worker sẽ join trước khi comment)
         if post.source == GROUP_SOURCE and a.id not in members and gm.join_quota_left(db, a.id) <= 0:
             continue
         ok.append(a)
-    # bài group: acc đã vào group đứng trước; rồi acc lâu chưa comment đứng trước
+    # bài group: acc đã vào group đứng trước; rồi acc lâu chưa làm gì đứng trước
     ok.sort(key=lambda a: (a.id not in members if post.source == GROUP_SOURCE else False,
-                           a.last_comment_at is not None, a.last_comment_at or now, a.id))
+                           a.last_action_at is not None, a.last_action_at or now, a.id))
     return ok[:n]
 
 
@@ -126,7 +130,9 @@ def dispatch_comments(db, post: Post, n: int | None = None,
 
     # Nối tiếp hàng đợi comment: không đè lịch của bài trước
     now = _now()
-    last = db.query(func.max(Comment.scheduled_at)).filter(Comment.status == "pending").scalar()
+    # Bỏ qua comment bị dời lịch (chờ sau khi vào group — 3.4, chờ acc nghỉ — 3.2)
+    last = db.query(func.max(Comment.scheduled_at)).filter(
+        Comment.status == "pending", gm.not_waiting(Comment.error_message)).scalar()
     t = max(now, last) if last else now
 
     def step() -> timedelta:
@@ -135,6 +141,8 @@ def dispatch_comments(db, post: Post, n: int | None = None,
     created: list[Comment] = []
     for (strategy, acc), text in zip(jobs, texts):
         t += step()
+        if acc is not None:          # plan 3.3: comment của acc không rơi vào đêm (comment Page qua API thì không cần)
+            t = active_hours.clamp(t)
         c = Comment(post_id=post.id, account_id=acc.id if acc else None, strategy=strategy, content=text,
                     tag_page_id=s.TAG_PAGE_ID, status="pending", scheduled_at=t)
         db.add(c)

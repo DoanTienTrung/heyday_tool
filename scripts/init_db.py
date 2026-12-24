@@ -6,13 +6,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import get_settings
-from app.db.session import engine
+from app.db.session import engine, safe_url
 from app.db.models import Base
 
 
 def main():
     settings = get_settings()
-    print(f"🔌 Kết nối: {settings.DATABASE_URL}")
+    print(f"🔌 Kết nối: {safe_url(settings.DATABASE_URL)}")      # không in mật khẩu DB
     print("📐 Đang tạo bảng...")
     Base.metadata.create_all(bind=engine)
     print("✅ Tạo bảng xong")

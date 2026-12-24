@@ -16,7 +16,9 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
-from app.db.models import Account, Group, Post, Share
+from app.db.models import Account, Comment, Group, Post, Share
+from app.scheduler import active_hours
+from app.workers import group_membership as gm
 
 VN_TZ = timezone(timedelta(hours=7))
 MAX_JOIN_FAILS = 3
@@ -44,6 +46,44 @@ def reset_daily_if_needed(acc: Account, now: datetime | None = None) -> None:
         acc.daily_share_count = 0
         acc.daily_comment_count = 0
         acc.daily_reset_at = now
+
+
+# ---------------------------------------------------------------- mốc nghỉ chung + trần thao tác / ngày (plan 3.2)
+def _midnight_vn(now: datetime) -> datetime:
+    return now.astimezone(VN_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def actions_today(db, acc: Account, now: datetime | None = None) -> int:
+    """Tổng thao tác hôm nay (mốc 00:00 giờ VN): share + comment đã làm + số lần bấm tham gia group. Không ghi DB."""
+    now = now or datetime.now(timezone.utc)
+    fresh = acc.daily_reset_at is not None and acc.daily_reset_at >= _midnight_vn(now)
+    done = (acc.daily_share_count or 0) + (acc.daily_comment_count or 0) if fresh else 0
+    return done + gm.joins_today(db, acc.id, now)
+
+
+def actions_left(db, acc: Account, now: datetime | None = None) -> int:
+    return max(0, get_settings().MAX_ACTIONS_PER_ACC_DAY - actions_today(db, acc, now))
+
+
+def rest_until(acc: Account, now: datetime | None = None) -> datetime | None:
+    """Acc chưa nghỉ đủ ACCOUNT_COOLDOWN_HOURS từ thao tác gần nhất -> lúc được làm tiếp; rảnh -> None."""
+    if acc.last_action_at is None:
+        return None
+    t = acc.last_action_at + timedelta(hours=get_settings().ACCOUNT_COOLDOWN_HOURS)
+    return t if t > (now or datetime.now(timezone.utc)) else None
+
+
+def busy_with_comment(db):
+    """Subquery acc đang có comment sắp chạy / đang chạy (không tính comment bị dời lịch xa)."""
+    return db.query(Comment.account_id).filter(
+        Comment.status.in_(("pending", "running")), Comment.account_id.isnot(None),
+        gm.not_waiting(Comment.error_message))
+
+
+def busy_with_share(db):
+    """Subquery acc đang có share sắp chạy / đang chạy (không tính share bị dời lịch xa)."""
+    return db.query(Share.account_id).filter(
+        Share.status.in_(ACTIVE_SHARE_STATUSES), gm.not_waiting(Share.error_message))
 
 
 def select_groups(db, post: Post, n: int, group_like: list[str] | None = None,
@@ -91,7 +131,9 @@ def select_groups(db, post: Post, n: int, group_like: list[str] | None = None,
 
 
 def select_accounts(db, post: Post, n: int, uids: list[str] | None = None) -> list[Account]:
-    """Acc active, hết cooldown, không có share đang xếp hàng, chưa chạm trần share/ngày, chưa share bài này; acc lâu chưa dùng đứng trước."""
+    """Acc active, nghỉ đủ ACCOUNT_COOLDOWN_HOURS từ thao tác gần nhất (share/comment/join — plan 3.2), không có share
+    hay comment đang xếp hàng, chưa chạm trần share/ngày và trần tổng thao tác/ngày, chưa share bài này;
+    acc lâu chưa làm gì đứng trước."""
     s = get_settings()
     now = datetime.now(timezone.utc)
     cooldown_edge = now - timedelta(hours=s.ACCOUNT_COOLDOWN_HOURS)
@@ -102,8 +144,9 @@ def select_accounts(db, post: Post, n: int, uids: list[str] | None = None) -> li
         Account.status == "active",
         ~Account.id.in_(used),
         ~Account.id.in_(busy_accounts),      # đang có share pending/running → cooldown tính cả share đang xếp hàng
+        ~Account.id.in_(busy_with_comment(db)),   # sắp comment -> không xếp share sát ngay (mốc nghỉ chung)
         or_(Account.rate_limit_until.is_(None), Account.rate_limit_until < now),
-        or_(Account.last_share_at.is_(None), Account.last_share_at < cooldown_edge),
+        or_(Account.last_action_at.is_(None), Account.last_action_at < cooldown_edge),
     )
     if uids:
         q = q.filter(Account.fb_uid.in_(uids))
@@ -111,9 +154,9 @@ def select_accounts(db, post: Post, n: int, uids: list[str] | None = None) -> li
     ok = []
     for a in accs:
         reset_daily_if_needed(a, now)
-        if (a.daily_share_count or 0) < s.MAX_DAILY_SHARE_PER_ACC:
+        if (a.daily_share_count or 0) < s.MAX_DAILY_SHARE_PER_ACC and actions_left(db, a, now) > 0:
             ok.append(a)
-    ok.sort(key=lambda a: (a.last_share_at is not None, a.last_share_at or now, a.id))
+    ok.sort(key=lambda a: (a.last_action_at is not None, a.last_action_at or now, a.id))
     return ok[:n]
 
 
@@ -191,7 +234,9 @@ def dispatch_pairs(db, post: Post, pairs: list[tuple[Group, Account]],
 def _create_shares(db, post: Post, pairs, delay: float, jitter: float) -> list[Share]:
     # Nối tiếp hàng đợi: bắt đầu sau share pending muộn nhất (không đè lịch của lần dispatch trước)
     now = datetime.now(timezone.utc)
-    last = db.query(func.max(Share.scheduled_at)).filter(Share.status == "pending").scalar()
+    # Bỏ qua share bị dời lịch (chờ sau khi vào group — 3.4, chờ acc nghỉ — 3.2) — không thì bài mới bị đẩy lùi theo
+    last = db.query(func.max(Share.scheduled_at)).filter(
+        Share.status == "pending", gm.not_waiting(Share.error_message)).scalar()
     base = max(now, last) if last else now
 
     def step() -> timedelta:
@@ -200,6 +245,7 @@ def _create_shares(db, post: Post, pairs, delay: float, jitter: float) -> list[S
     created: list[Share] = []
     t = base + step()
     for grp, acc in pairs:
+        t = active_hours.clamp(t)    # plan 3.3: rơi vào đêm -> đầu giờ hoạt động; các share sau nối tiếp từ đó
         try:
             with db.begin_nested():   # savepoint: trùng cặp chỉ bỏ qua cặp đó
                 share = Share(
@@ -266,16 +312,19 @@ def account_block_reason(db, post: Post, acc: Account, now: datetime | None = No
         return "đã share bài này"
     if db.query(Share.id).filter(Share.account_id == acc.id, Share.status.in_(ACTIVE_SHARE_STATUSES)).first():
         return "đang có share chờ chạy"
+    if db.query(Comment.id).filter(Comment.account_id == acc.id, Comment.status.in_(("pending", "running")),
+                                   gm.not_waiting(Comment.error_message)).first():
+        return "đang có comment chờ chạy"
     if acc.rate_limit_until and acc.rate_limit_until > now:
         return f"bị Facebook giới hạn đến {_vn_time(acc.rate_limit_until)}"
-    if acc.last_share_at:
-        free_at = acc.last_share_at + timedelta(hours=s.ACCOUNT_COOLDOWN_HOURS)
-        if free_at > now:
-            return f"đang nghỉ đến {_vn_time(free_at)}"
-    midnight_vn = now.astimezone(VN_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
-    daily = 0 if (acc.daily_reset_at is None or acc.daily_reset_at < midnight_vn) else (acc.daily_share_count or 0)
+    free_at = rest_until(acc, now)
+    if free_at:
+        return f"đang nghỉ đến {_vn_time(free_at)}"
+    daily = 0 if (acc.daily_reset_at is None or acc.daily_reset_at < _midnight_vn(now)) else (acc.daily_share_count or 0)
     if daily >= s.MAX_DAILY_SHARE_PER_ACC:
         return f"đã đủ {s.MAX_DAILY_SHARE_PER_ACC} share hôm nay"
+    if actions_left(db, acc, now) <= 0:
+        return f"đã đủ {s.MAX_ACTIONS_PER_ACC_DAY} thao tác hôm nay (share + comment + vào group)"
     return None
 
 

@@ -8,6 +8,7 @@ from loguru import logger
 
 from app.browser.context import browser_context, cookies_logged_in, save_cookies
 from app.browser.fb_login import LoginRefused, load_login_account
+from app.redact import register_secret
 
 LOGIN_URL = "https://www.facebook.com/login/"
 LOAD_WAIT_MS = 2000
@@ -16,6 +17,7 @@ AFTER_SUBMIT_WAIT_MS = 5000
 
 
 async def auto_login(fb_uid: str, password: str, allow_direct: bool = False, headless: bool = True) -> bool:
+    register_secret(password)                     # plan 5.4b: mọi log / lỗi đều che mật khẩu
     """Đăng nhập bằng UID + mật khẩu qua proxy của acc, lưu cookie nếu thành công. True nếu login được."""
     try:
         acc = load_login_account(fb_uid, allow_direct)

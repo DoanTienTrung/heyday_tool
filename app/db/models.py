@@ -25,6 +25,10 @@ class Account(Base):
     daily_reset_at = Column(DateTime(timezone=True))
     rate_limit_until = Column(DateTime(timezone=True))
     browser_gate_until = Column(DateTime(timezone=True))  # cổng giãn cách mở trình duyệt (plan 3.1)
+    last_action_at = Column(DateTime(timezone=True))      # lần share / comment / bấm tham gia gần nhất (plan 3.2)
+    trial_ok_at = Column(DateTime(timezone=True))         # mở thử thành công gần nhất (plan 4.2); trống = chưa được bật active
+    proxy_prev_url = Column(Text)                         # proxy trước lần đổi gần nhất (plan 4.3), cùng dạng proxy_url
+    proxy_changed_at = Column(DateTime(timezone=True))    # lần đổi proxy gần nhất trên dashboard (plan 4.3)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     password = Column(String(255))
     two_fa_secret = Column(String(255))
@@ -131,3 +135,16 @@ class Setting(Base):
     key = Column(String(64), primary_key=True)
     value = Column(JSON, nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+# ---------------------------------------------------------------- plan 5.4b: che bí mật trong cột lưu lỗi / ghi chú
+# Gán giá trị (share.error_message = str(e), req.value = {...}) -> tự che cookie / mật khẩu / token trước khi lưu,
+# nên dashboard đọc ra cũng an toàn. Lệnh UPDATE hàng loạt (query.update / update().values) KHÔNG qua đây —
+# chỗ đó tự gọi redact().
+from sqlalchemy import event as _event          # noqa: E402
+
+from app.redact import redact as _redact, redact_obj as _redact_obj   # noqa: E402
+
+for _col in (Share.error_message, Comment.error_message, AccountGroup.note):
+    _event.listen(_col, "set", lambda target, value, old, initiator: _redact(value), retval=True)
+_event.listen(Setting.value, "set", lambda target, value, old, initiator: _redact_obj(value), retval=True)

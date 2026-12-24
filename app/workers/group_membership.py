@@ -5,10 +5,11 @@ Nguồn "đã vào": bảng account_groups (status='joined') + shares.join_statu
 Giới hạn: mỗi acc tối đa MAX_DAILY_JOIN_PER_ACC lần BẤM tham gia / ngày (mốc 00:00 giờ VN) —
 tính cả các lần share worker bấm join (được ghi vào account_groups.requested_at).
 """
+import random
 from datetime import datetime, timedelta, timezone
 
 from loguru import logger
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from app.browser.fb_join import join_group
 from app.config import get_settings
@@ -16,6 +17,12 @@ from app.db.models import Account, AccountGroup, Group, Share
 
 VN_TZ = timezone(timedelta(hours=7))
 RESTRICT_REST_HOURS = 24
+# Dấu trong error_message của việc bị dời vì mới vào group (plan 3.4) — dispatcher bỏ qua khi tính đuôi hàng đợi
+WAIT_MARK = "[chờ sau khi vào group]"
+REST_MARK = "[chờ acc nghỉ]"          # dời vì acc chưa nghỉ đủ ACCOUNT_COOLDOWN_HOURS (plan 3.2)
+GATE_MARK = "[chờ phiên trước đóng]"  # R2: acc đang mở ở chỗ khác, chờ cổng giãn cách quá lâu
+DEFER_MARKS = (WAIT_MARK, REST_MARK, GATE_MARK)
+GATE_RETRY_MINUTES = (30, 60)         # R2: dời bao lâu (ngẫu nhiên) khi chờ cổng quá lâu
 # join_group status -> trạng thái lưu trong account_groups
 _RECORD = {"joined": "joined", "already_member": "joined", "pending_approval": "pending",
            "restricted": "restricted", "needs_question": "failed", "blocked": "failed", "error": "failed"}
@@ -57,6 +64,51 @@ def join_quota_left(db, account_id: int) -> int:
     return max(0, get_settings().MAX_DAILY_JOIN_PER_ACC - joins_today(db, account_id))
 
 
+def joined_at(db, account_id: int, group_id: int) -> datetime | None:
+    """Lúc acc bấm tham gia group (account_groups.requested_at). None = không rõ (đã vào từ trước khi có bảng này)."""
+    return db.query(AccountGroup.requested_at).filter(
+        AccountGroup.account_id == account_id, AccountGroup.group_id == group_id).scalar()
+
+
+def action_ready_at(db, account_id: int, group_id: int, now: datetime | None = None) -> datetime | None:
+    """Plan 3.4: vào group chưa đủ JOIN_TO_ACTION_HOURS thì trả về lúc được share/comment; đủ rồi (hoặc tắt) -> None."""
+    hours = get_settings().JOIN_TO_ACTION_HOURS
+    t = joined_at(db, account_id, group_id) if hours > 0 else None
+    if t is None:
+        return None
+    ready = t + timedelta(hours=hours)
+    return ready if ready > (now or _now()) else None
+
+
+def wait_note(ready: datetime) -> str:
+    return (f"{WAIT_MARK} chờ {get_settings().JOIN_TO_ACTION_HOURS:g}h sau khi vào group — "
+            f"làm lúc {ready.astimezone(VN_TZ):%H:%M %d/%m}")
+
+
+def rest_note(ready: datetime) -> str:
+    return (f"{REST_MARK} acc nghỉ {get_settings().ACCOUNT_COOLDOWN_HOURS:g}h giữa 2 thao tác — "
+            f"làm lúc {ready.astimezone(VN_TZ):%H:%M %d/%m}")
+
+
+def gate_retry_at(now: datetime | None = None) -> datetime:
+    """R1/R2: lúc thử lại việc bị AccountBusy (acc đang được mở ở chỗ khác)."""
+    return (now or _now()) + timedelta(minutes=random.uniform(*GATE_RETRY_MINUTES))
+
+
+def gate_note(ready: datetime, why: str = "") -> str:
+    """Ghi chú việc bị dời vì acc đang bận (R1, R2). why: lý do cụ thể (vd hồ sơ bị máy khác khoá) để dễ soát."""
+    why = f" ({why})" if why else ""
+    return (f"{GATE_MARK} acc đang được mở ở chỗ khác (worker khác hoặc mở tay){why} — "
+            f"làm lại lúc {ready.astimezone(VN_TZ):%H:%M %d/%m}")
+
+
+def not_waiting(col):
+    """Điều kiện SQL: việc KHÔNG phải loại bị dời lịch (chờ sau khi vào group / chờ acc nghỉ).
+    Dùng khi tính đuôi hàng đợi và khi xét acc 'đang bận' — việc bị dời chưa chạy sớm."""
+    has_mark = or_(*[col.contains(m, autoescape=True) for m in DEFER_MARKS])
+    return or_(col.is_(None), ~has_mark)
+
+
 def record(db, account_id: int, group_id: int, join_status: str, note: str = "") -> None:
     """Ghi kết quả join_group vào account_groups (gọi được từ share worker lẫn comment)."""
     status = _RECORD.get(join_status)
@@ -71,6 +123,9 @@ def record(db, account_id: int, group_id: int, join_status: str, note: str = "")
     row.note = (note or "")[:250]
     if join_status in ("joined", "pending_approval"):   # acc vừa BẤM tham gia -> tính vào giới hạn ngày
         row.requested_at = _now()
+        acc = db.get(Account, account_id)
+        if acc is not None:
+            acc.last_action_at = row.requested_at           # bấm tham gia cũng là 1 thao tác (mốc nghỉ chung, plan 3.2)
     db.flush()
 
 

@@ -8,7 +8,8 @@ Mở Chrome CÓ GIAO DIỆN bằng đúng cookie + proxy + fingerprint của 1 a
 Làm xong trong Chrome thì quay lại cửa sổ này bấm Enter (đừng tự tắt Chrome bằng dấu X):
   - script đọc lại trang: còn checkpoint / bị đăng xuất / vào được bảng tin
   - đóng Chrome -> cookie mới tự lưu vào file + DB (chỉ khi còn đăng nhập đúng acc, app/browser/context.py)
-  - nếu vào được bảng tin và acc đang 'checkpoint' -> hỏi có chuyển sang 'active' không (gõ y mới đổi)
+  - vào được bảng tin -> ghi mốc "mở thử đạt" (accounts.trial_ok_at, plan 4.2: acc mới chỉ bật active khi có mốc này)
+  - nếu vào được bảng tin và acc chưa 'active' -> hỏi có chuyển sang 'active' không (gõ y mới đổi)
 Lỡ tắt Chrome bằng dấu X hoặc bấm Ctrl+C: script báo đã thoát, KHÔNG đổi trạng thái acc
 (cookie mới có thể không kịp lưu, cookie cũ trong DB vẫn giữ nguyên).
 
@@ -50,6 +51,15 @@ async def page_state(page, context, fb_uid: str) -> tuple[str, str]:
     if any(m in body for m in LOGIN_MARKERS):
         return "logged_out", "đang ở trang đăng nhập"
     return "ok", "còn đăng nhập, không thấy trang checkpoint"
+
+
+def mark_trial(acc, state: str, now=None) -> bool:
+    """Plan 4.2: mở thử đạt (vào được bảng tin, không checkpoint, cookie khớp uid) -> ghi mốc trial_ok_at."""
+    if state != "ok":
+        return False
+    from datetime import datetime, timezone
+    acc.trial_ok_at = now or datetime.now(timezone.utc)
+    return True
 
 
 async def read_state(page, context, fb_uid: str) -> tuple[str, str]:
@@ -151,6 +161,9 @@ async def main():
     # ra khỏi khối trên = Chrome đã đóng, cookie (nếu còn đăng nhập) đã lưu vào file + DB
 
     db.refresh(acc)
+    if mark_trial(acc, state):
+        db.commit()
+        print("✅ Mở thử đạt — đã ghi mốc (acc mới được phép bật active trên dashboard)")
     if state == "closed":
         print("\n" + CLOSED_MSG.format(status=acc.status))
     elif state == "ok" and acc.status != "active":

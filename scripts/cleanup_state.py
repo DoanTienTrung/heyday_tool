@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from sqlalchemy import func
 
 from app.browser.context import cookies_logged_in
+from app.console import utf8_console
 from app.db.models import Account, Group, Share
 from app.db.session import SessionLocal
 
@@ -67,6 +68,7 @@ def _vn(dt) -> str:
 
 
 def main(argv=None) -> int:
+    utf8_console()                                   # R11: console Windows cp1252 không văng vì emoji / tiếng Việt
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=2, help="share treo cũ hơn bao nhiêu ngày thì dọn (mặc định 2)")
     ap.add_argument("--apply", action="store_true", help="sửa DB (mặc định chỉ in)")

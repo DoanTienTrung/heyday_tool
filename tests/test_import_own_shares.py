@@ -34,6 +34,10 @@ def world(db, monkeypatch):
     C = Account(fb_uid="t_imp_C", display_name="T member", status="active")
     db.add_all([G, A, B, C]); db.flush()
     gm.record(db, C.id, G.id, "joined")
+    # C vào group từ 2 ngày trước (đã nghỉ đủ — mốc nghỉ chung plan 3.2 tính cả lần bấm tham gia)
+    db.query(gm.AccountGroup).filter(gm.AccountGroup.account_id == C.id).update(
+        {"requested_at": now - timedelta(days=2)})
+    C.last_action_at = now - timedelta(days=2)
     cases = {  # tên: (acc, status, link, shared_at, verified_at)
         "s1": (A, "shared", url(111), now - timedelta(hours=1), None),
         "s2": (B, "shared", url(222), now - timedelta(hours=1), None),

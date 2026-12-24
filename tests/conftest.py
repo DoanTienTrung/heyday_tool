@@ -38,6 +38,36 @@ def no_session_gate(monkeypatch):
     monkeypatch.setattr(sg, "ENABLED", False)
 
 
+@pytest.fixture(autouse=True)
+def fresh_channel_memory(monkeypatch):
+    """Mỗi test bắt đầu với bộ nhớ kênh trình duyệt sạch (R3): test giả 'không có chrome' không được làm test sau
+    (mở trình duyệt thật) bỏ qua chrome."""
+    import app.browser.context as ctx
+    monkeypatch.setattr(ctx, "_missing_channels", set())
+
+
+@pytest.fixture(autouse=True)
+def always_active_hours(monkeypatch):
+    """Tắt giờ nghỉ đêm (plan 3.3) cho mọi test — không thì chạy test lúc 23h-7h sẽ hỏng. Test của 3.3 tự đặt lại."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ACTIVE_HOURS", "")
+
+
+@pytest.fixture(autouse=True)
+def no_warmup(monkeypatch):
+    """Tắt bước lướt bảng tin trước khi làm (plan 3.6) — không thì mỗi test mở trình duyệt chờ 15–45 giây
+    (và trang giả của test không có bảng tin). Test của chính bước này (test_warmup.py) bật lại."""
+    import app.browser.warmup as wu
+    monkeypatch.setattr(wu, "ENABLED", False)
+
+
+@pytest.fixture
+def no_join_wait(monkeypatch):
+    """Tắt chờ JOIN_TO_ACTION_HOURS sau khi vào group (plan 3.4) — cho test về các bước SAU join (share, lỗi, 1 phiên)."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "JOIN_TO_ACTION_HOURS", 0)
+
+
 @pytest.fixture
 def isolated_cookies(conn, monkeypatch, tmp_path):
     """Cookie ghi vào thư mục tạm, ghi DB đi vào transaction tạm (dùng cho test mở Chromium thật)."""

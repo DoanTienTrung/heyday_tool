@@ -22,16 +22,23 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # add_accounts.py nằm cạnh file này
 
 import pandas as pd
 import streamlit as st
 from sqlalchemy import func
 
 from app.config import get_settings
+from app.redact import redact
 from app.ai.comment_gen import render_for_display
 from app.db.models import Account, Comment, Group, Post, Share
 from app.db.session import SessionLocal
 from app.browser.proxy_audit import parse_proxy, proxy_label, proxy_warnings
+from app import accounts_import as ai
+from app import report
+from add_accounts import render as add_accounts_section   # dashboard/add_accounts.py (plan 4.2)
+from change_proxy import render as change_proxy_section   # dashboard/change_proxy.py (plan 4.3)
+from app.scheduler import active_hours
 from app.scheduler.dispatcher import (account_block_reason, dispatch_pairs, dispatch_post,
                                       group_block_reason, pair_accounts, select_accounts, select_groups)
 from app.workers.verify_requests import (get_comment_request, get_request, request_busy, request_comment_verify,
@@ -53,6 +60,7 @@ SHARE_STATUS = {
     "join_pending":       ("Chờ duyệt vào nhóm", "yellow", "acc đã xin vào group, chờ admin chấp nhận"),
     "shared_unconfirmed": ("Chưa xác nhận", "red", "đã bấm Đăng nhưng không thấy bài"),
     "join_failed":        ("Không vào được nhóm", "red", "group hỏi câu hỏi / chặn"),
+    "join_limit":         ("Hết suất xin vào nhóm", "grey", "acc đã xin vào đủ số group hôm nay — không bấm thêm"),
     "account_checkpoint": ("Acc bị Facebook chặn", "red", "FB bắt xác minh người thật — acc đã chuyển sang checkpoint"),
     "network_error":      ("Lỗi mạng", "red", "mất mạng 2 lần liên tiếp — không tính lỗi cho group"),
     "join_restricted":    ("Acc bị hạn chế vào nhóm", "red", "Facebook tạm không cho acc tham gia nhóm — acc nghỉ 24 giờ"),
@@ -90,7 +98,7 @@ COMMENT_FILTERS = {
 POSTED = ("shared", "shared_no_link")
 WAITING = ("pending_approval", "join_pending")
 BUSY = ("pending", "running")
-SKIPPED = ("skipped",)
+SKIPPED = ("skipped", "join_limit")   # bỏ qua có chủ đích, không phải lỗi
 ACC_STATUSES = ["active", "paused", "checkpoint", "banned", "rate_limited"]
 GROUP_STATUSES = ["active", "candidate", "disabled"]
 
@@ -358,7 +366,7 @@ def tab_posts():
             with st.spinner("Đang hỏi Facebook Graph API..."):
                 res = asyncio.run(check_page_heyday_once())
             if res.get("error"):
-                st.error(f"Lỗi: {res['error']} (kiểm tra FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN trong .env)")
+                st.error(f"Lỗi: {redact(res['error'])} (kiểm tra FB_PAGE_ID / FB_PAGE_ACCESS_TOKEN trong .env)")
             else:
                 st.success(f"{res['new']} bài mới, {res['existing']} bài đã có")
     with c2, st.expander("➕ Thêm bài bằng link (thủ công)"):
@@ -585,6 +593,13 @@ def add_group_box() -> None:
 VERIFY_STATE = {"requested": "Đã gửi, chờ worker nhận", "running": "Đang kiểm tra trên Facebook…", "done": "Xong"}
 
 
+def stale_note(req: dict | None) -> str:
+    """Plan 5.3: yêu cầu còn ghi 'đang chờ/đang chạy' nhưng đã treo quá 30 phút (worker bị tắt) -> báo bấm lại."""
+    if req and req.get("status") in ("requested", "running") and not request_busy(req):
+        return " — treo quá 30 phút (worker bị tắt?), bấm để gửi lại"
+    return ""
+
+
 def tab_results():
     with SessionLocal() as db:
         counts = count_buckets(s for (s,) in db.query(Share.status).all())
@@ -595,35 +610,41 @@ def tab_results():
                                        default="all", key="result_filter", label_visibility="collapsed")
             shares_table(db, shares_by_filter(db, key or "all"))
 
-        with st.container(border=True):
-            section("Kiểm tra lại bài chờ duyệt",
-                    "Tool mở lại từng group bằng đúng acc đã share để xem admin đã duyệt, từ chối hay gỡ bài "
-                    "(chỉ đọc, không đăng gì). Nên kiểm tra sau vài giờ hoặc 1 ngày.")
-            rows = (db.query(Share.post_id, func.count(Share.id))
-                    .filter(Share.status.in_(("pending_approval", "shared_unconfirmed", "shared_no_link")))
-                    .group_by(Share.post_id).all())
-            if not rows:
-                st.markdown('<div class="muted">Không có bài nào đang chờ duyệt.</div>', unsafe_allow_html=True)
-                return
-            n_by_post = dict(rows)
-            posts = {p.id: p for p in db.query(Post).filter(Post.id.in_(n_by_post))}
-            pid = st.selectbox("Bài", sorted(n_by_post, reverse=True), key="verify_post",
-                               format_func=lambda i: f"#{i} · {n_by_post[i]} share chờ duyệt · {post_snippet(posts[i], 55)}")
-            req = get_request(db, pid)
-            busy = bool(req) and req.get("status") in ("requested", "running")
-            c1, c2 = st.columns([1, 2])
-            if c1.button("🔎 Kiểm tra bài này", disabled=busy, type="primary", use_container_width=True):
-                request_verify(db, pid)
-                st.rerun()
-            if req:
-                txt = VERIFY_STATE.get(req.get("status"), req.get("status"))
-                if req.get("counts"):
-                    txt += " — " + ", ".join(f"{n} {SHARE_STATUS.get(k, (k,))[0].lower() if k != 'posted' else 'đã đăng'}"
-                                             for k, n in req["counts"].items())
-                if req.get("error"):
-                    txt += f" — lỗi: {req['error']}"
-                c2.markdown(f'<div class="hint" style="padding-top:8px">Lần gần nhất: <b>{esc(txt)}</b></div>',
-                            unsafe_allow_html=True)
+        share_verify_box(db)
+
+
+def share_verify_box(db) -> None:
+    """Kiểm tra lại share đang chờ duyệt của 1 bài (gửi yêu cầu cho verify_worker)."""
+    with st.container(border=True):
+        section("Kiểm tra lại bài chờ duyệt",
+                "Tool mở lại từng group bằng đúng acc đã share để xem admin đã duyệt, từ chối hay gỡ bài "
+                "(chỉ đọc, không đăng gì). Nên kiểm tra sau vài giờ hoặc 1 ngày.")
+        rows = (db.query(Share.post_id, func.count(Share.id))
+                .filter(Share.status.in_(("pending_approval", "shared_unconfirmed", "shared_no_link")))
+                .group_by(Share.post_id).all())
+        if not rows:
+            st.markdown('<div class="muted">Không có bài nào đang chờ duyệt.</div>', unsafe_allow_html=True)
+            return
+        n_by_post = dict(rows)
+        posts = {p.id: p for p in db.query(Post).filter(Post.id.in_(n_by_post))}
+        pid = st.selectbox("Bài", sorted(n_by_post, reverse=True), key="verify_post",
+                           format_func=lambda i: f"#{i} · {n_by_post[i]} share chờ duyệt · {post_snippet(posts[i], 55)}")
+        req = get_request(db, pid)
+        busy = request_busy(req)                     # plan 5.3: treo quá 30 phút thì mở lại nút (như nút comment)
+        c1, c2 = st.columns([1, 2])
+        if c1.button("🔎 Kiểm tra bài này", disabled=busy, type="primary", use_container_width=True):
+            request_verify(db, pid)
+            st.rerun()
+        if req:
+            txt = VERIFY_STATE.get(req.get("status"), req.get("status"))
+            if req.get("counts"):
+                txt += " — " + ", ".join(f"{n} {SHARE_STATUS.get(k, (k,))[0].lower() if k != 'posted' else 'đã đăng'}"
+                                         for k, n in req["counts"].items())
+            if req.get("error"):
+                txt += f" — lỗi: {req['error']}"
+            txt += stale_note(req)
+            c2.markdown(f'<div class="hint" style="padding-top:8px">Lần gần nhất: <b>{esc(txt)}</b></div>',
+                        unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- tab 3: Bình luận
@@ -633,7 +654,7 @@ def comment_pill(c: Comment) -> str:
 
 
 def comment_bucket(c: Comment) -> str:
-    if c.status in ("posted", "hidden") and not c.tag_succeeded:
+    if report.tag_state(c) == "failed":     # comment của Page không tag là cố ý, không tính (plan 5.2a)
         return "notag"
     for key, (_, sts) in COMMENT_FILTERS.items():
         if sts and c.status in sts:
@@ -655,10 +676,9 @@ def comments_table(db, comments: list[Comment]) -> None:
             f"{esc(accs[c.account_id].display_name if c.account_id in accs else c.account_id)} <span class='muted small'>(trình duyệt)</span>"
         full = render_for_display(c.content or "")
         short = full if len(full) <= 110 else full[:107] + "…"
-        if c.status in ("posted", "hidden"):
-            tag = pill("✓ có tag", "green") if c.tag_succeeded else pill("✗ không tag", "red")
-        else:
-            tag = '<span class="muted">—</span>'
+        tag = {"ok": pill("✓ có tag", "green"), "failed": pill("✗ không tag", "red"),
+               "not_needed": '<span class="muted" title="Page không tự tag mình">không cần tag</span>'
+               }.get(report.tag_state(c), '<span class="muted">—</span>')
         when = vn(c.posted_at) or (f"lịch {vn(c.scheduled_at)}" if c.status in ("pending", "running") else "")
         note = c.error_message or ""
         rows.append([
@@ -757,6 +777,7 @@ def viewer_verify_section(db, statuses) -> None:
                 txt += f" · {req['note']}"
             if req.get("error"):
                 txt += f" — lỗi: {req['error']}"
+            txt += stale_note(req)
             c2.markdown(f'<div class="hint" style="padding-top:8px">Lần gần nhất: <b>{esc(txt)}</b></div>',
                         unsafe_allow_html=True)
 
@@ -764,7 +785,6 @@ def viewer_verify_section(db, statuses) -> None:
 # ---------------------------------------------------------------- tab 4: Báo cáo
 def tab_report():
     from datetime import datetime as _dt
-    from app import report
     today = _dt.now(VN).date()
     with st.container(border=True):
         section("Báo cáo share + comment",
@@ -823,7 +843,8 @@ def proxy_section(db) -> None:
     n_red = sum(w["level"] == "red" for w in warns)
     section(f"Proxy của acc — {n_red} cảnh báo đỏ" if n_red else "Proxy của acc",
             "Số liệu lấy từ lần kiểm tra gần nhất. Kiểm tra lại: chạy "
-            "<b>python scripts/check_proxies.py --apply</b> (gọi ipinfo.io qua proxy, không vào Facebook).")
+            "<b>python scripts/check_proxies.py --apply</b> (gọi ipinfo.io qua proxy, không vào Facebook). "
+            "Đổi proxy 1 acc: mục <b>🔁 Đổi proxy cho acc</b> bên dưới bảng.")
     if warns:
         table(["Mức", "Cảnh báo"], [[pill(*PROXY_LEVEL[w["level"]]), esc(w["text"])] for w in warns])
     else:
@@ -836,8 +857,9 @@ def proxy_section(db) -> None:
         checked = fp.get("proxy_checked_at")
         rows.append([f"#{a.id}", esc(a.display_name), esc(a.status), esc(proxy_label(parse_proxy(a.proxy_url))),
                      esc(fp.get("proxy_ip")), flag, esc(fp.get("timezone")),
-                     esc(vn(datetime.fromisoformat(checked))) if checked else '<span class="muted">chưa</span>'])
-    table(["Acc", "Tên", "Trạng thái", "Proxy", "IP ra ngoài", "Nước", "Múi giờ", "Kiểm tra lúc"], rows)
+                     esc(vn(datetime.fromisoformat(checked))) if checked else '<span class="muted">chưa</span>',
+                     esc(vn(a.proxy_changed_at)) if a.proxy_changed_at else '<span class="muted">-</span>'])
+    table(["Acc", "Tên", "Trạng thái", "Proxy", "IP ra ngoài", "Nước", "Múi giờ", "Kiểm tra lúc", "Đổi proxy lúc"], rows)
 
 
 # ---------------------------------------------------------------- tab 5: Cài đặt
@@ -853,7 +875,9 @@ def tab_settings():
             ("Chỉ group có tên chứa (AUTO_GROUP_KEYWORDS)", kw),
             ("Kéo bài từ Page", f"{s.CHECK_POST_INTERVAL_MINUTES} phút/lần"),
             ("Khoảng cách giữa 2 share", f"{s.SHARE_DELAY_MINUTES} phút + ngẫu nhiên 0–{s.SHARE_JITTER_MINUTES} phút"),
-            ("Acc nghỉ giữa 2 lần share", f"{s.ACCOUNT_COOLDOWN_HOURS} giờ"),
+            ("Giờ acc hoạt động (ACTIVE_HOURS)", active_hours.describe()),
+            ("Acc nghỉ giữa 2 thao tác (share, comment, vào group)", f"{s.ACCOUNT_COOLDOWN_HOURS} giờ"),
+            ("Tối đa thao tác/acc/ngày (share + comment + vào group)", s.MAX_ACTIONS_PER_ACC_DAY),
             ("Group nghỉ giữa 2 lần nhận bài", f"{s.GROUP_COOLDOWN_MINUTES // 60} giờ" if s.GROUP_COOLDOWN_MINUTES % 60 == 0
              else f"{s.GROUP_COOLDOWN_MINUTES} phút"),
             ("Tối đa share/acc/ngày", s.MAX_DAILY_SHARE_PER_ACC),
@@ -862,8 +886,7 @@ def tab_settings():
             ("Tự comment bài mới (AUTO_COMMENT)", "Bật" if s.AUTO_COMMENT else "Tắt"),
             ("Comment mỗi bài Page / bài trong group", f"{s.N_COMMENTS_PER_POST} / {s.N_COMMENTS_PER_GROUP_POST}"),
             ("Khoảng cách giữa 2 comment", f"{s.COMMENT_DELAY_MINUTES} phút + ngẫu nhiên 0–{s.COMMENT_JITTER_MINUTES} phút"),
-            ("Tối đa comment/acc/ngày · acc nghỉ giữa 2 comment",
-             f"{s.MAX_DAILY_COMMENT_PER_ACC} · {s.COMMENT_ACCOUNT_COOLDOWN_HOURS} giờ"),
+            ("Tối đa comment/acc/ngày", s.MAX_DAILY_COMMENT_PER_ACC),
         ]])
 
     with SessionLocal() as db, st.container(border=True):
@@ -871,15 +894,18 @@ def tab_settings():
         n_active = sum(a.status == "active" for a in accs)
         section(f"Acc Facebook — {n_active}/{len(accs)} đang dùng",
                 "Sửa <b>Tên</b> hoặc <b>Trạng thái</b> rồi bấm Lưu. <b>active</b> = được dùng để share, "
-                "<b>paused</b> = tạm nghỉ.")
+                "<b>paused</b> = tạm nghỉ. Acc <b>Mở thử = chưa</b> không bật active được (mở thử đạt trước).")
         df = pd.DataFrame([{
             "id": a.id, "Tên": a.display_name, "Trạng thái": a.status,
             "Share hôm nay": a.daily_share_count or 0, "Share gần nhất": vn(a.last_share_at),
-            "Comment hôm nay": a.daily_comment_count or 0, "Comment gần nhất": vn(a.last_comment_at), "uid": a.fb_uid,
+            "Comment hôm nay": a.daily_comment_count or 0, "Comment gần nhất": vn(a.last_comment_at),
+            "Thao tác gần nhất": vn(a.last_action_at), "Mở thử": vn(a.trial_ok_at) if a.trial_ok_at else "chưa",
+            "uid": a.fb_uid,
         } for a in accs])
         edited = st.data_editor(
             df, hide_index=True, use_container_width=True, key="acc_editor", height=400,
-            disabled=["id", "uid", "Share hôm nay", "Share gần nhất", "Comment hôm nay", "Comment gần nhất"],
+            disabled=["id", "uid", "Share hôm nay", "Share gần nhất", "Comment hôm nay", "Comment gần nhất",
+                      "Thao tác gần nhất", "Mở thử"],
             column_config={
                 "id": st.column_config.NumberColumn(width="small"),
                 "Tên": st.column_config.TextColumn(width="medium"),
@@ -887,17 +913,17 @@ def tab_settings():
             },
         )
         if st.button("💾 Lưu acc", type="primary"):
-            changed = 0
-            for row in edited.to_dict("records"):
-                a = db.get(Account, row["id"])
-                if a.display_name != row["Tên"] or a.status != row["Trạng thái"]:
-                    a.display_name, a.status = row["Tên"], row["Trạng thái"]
-                    changed += 1
-            db.commit()
+            changed, refused = ai.apply_status_edits(db, edited.to_dict("records"))
             st.success(f"Đã lưu {changed} acc")
+            for msg in refused:
+                st.warning(f"Không bật active {msg}")
+
+    with st.container(border=True):
+        add_accounts_section(section)
 
     with SessionLocal() as db, st.container(border=True):
         proxy_section(db)
+        change_proxy_section()
 
     with SessionLocal() as db, st.container(border=True):
         section("Group Facebook",
@@ -956,4 +982,5 @@ def main():
         tab_settings()
 
 
-main()
+if __name__ == "__main__":        # Streamlit chạy file này với tên __main__; test thì import
+    main()

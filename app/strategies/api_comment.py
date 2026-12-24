@@ -21,6 +21,7 @@ from loguru import logger
 
 from app.ai.prompts import TAG_PLACEHOLDER
 from app.config import get_settings
+from app.redact import redact
 
 GRAPH = "https://graph.facebook.com/v20.0"
 HTTP_TIMEOUT = 30
@@ -32,7 +33,7 @@ class ApiCommentResult:
     status: str
     comment_id: str | None = None
     comment_url: str | None = None
-    tag_succeeded: bool = False
+    tag_succeeded: bool | None = False   # None = comment không định tag (comment của Page — plan 5.2a)
     message: str = ""             # nội dung thật đã gửi lên (có @[id])
     error: str | None = None
     tag_detail: str = ""
@@ -126,10 +127,11 @@ def post_comment_api(fb_post_id: str, text: str, dry_run: bool = False) -> ApiCo
         logger.warning(f"api_comment {fb_post_id}: {status} (code={e.code}/{e.subcode}) {e.message}")
         return ApiCommentResult(status=status, message=msg, error=f"[{e.code}/{e.subcode}] {e.message}"[:250])
     except httpx.HTTPError as e:
-        return ApiCommentResult(status="network_error", message=msg, error=str(e)[:250])
+        return ApiCommentResult(status="network_error", message=msg, error=redact(str(e))[:250])
 
     comment_id = resp.get("id")
     res = ApiCommentResult(status="posted", comment_id=comment_id, message=msg)
+    expect_tag = TAG_PLACEHOLDER in text      # comment của Page không tự tag mình (plan 5.2a)
 
     # C2: kiểm tra tag (đọc lại tối đa 2 lần) + lấy permalink
     for attempt in range(2):
@@ -140,9 +142,11 @@ def post_comment_api(fb_post_id: str, text: str, dry_run: bool = False) -> ApiCo
             break
         res.tag_succeeded, res.tag_detail = ok, detail
         res.comment_url = data.get("permalink_url") or res.comment_url
-        if ok or attempt == 1:
+        if ok or attempt == 1 or not expect_tag:
             break
         time.sleep(TAG_RECHECK_SECONDS)
+    if not expect_tag:
+        res.tag_succeeded, res.tag_detail = None, "không tag (comment của Page, cố ý)"
 
     if not res.comment_url and comment_id:
         res.comment_url = f"https://www.facebook.com/{comment_id.split('_')[0]}?comment_id={comment_id.split('_')[-1]}"

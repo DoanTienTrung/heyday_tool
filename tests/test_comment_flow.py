@@ -72,7 +72,7 @@ def test_daily_cap_and_cooldown_excluded(w):
     db, p = w["db"], w["posts"][2]
     a_cap, a_cd = w["accs"][2], w["accs"][3]
     a_cap.daily_comment_count, a_cap.daily_reset_at = get_settings().MAX_DAILY_COMMENT_PER_ACC, now()
-    a_cd.last_comment_at = now() - timedelta(hours=1)
+    a_cd.last_comment_at = a_cd.last_action_at = now() - timedelta(hours=1)   # mốc nghỉ chung (plan 3.2)
     db.flush()
     free = {a.id for a in cd.select_comment_accounts(db, p, 20)}
     assert a_cap.id not in free and a_cd.id not in free

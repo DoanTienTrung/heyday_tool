@@ -11,6 +11,8 @@ Luật bắt buộc:
 - Viết tiếng Việt có dấu.
 - Độ dài {min_len}-{max_len} ký tự (chưa tính phần tag).
 - Bắt buộc có đúng 1 lần chuỗi {tag} (đúng nguyên văn, kể cả dấu ngoặc nhọn) đặt ở chỗ tự nhiên, nó sẽ được thay bằng tag tên Page "{page_name}". Ví dụ: "bên {tag} hỗ trợ nhiệt tình lắm".
+- Đặt {tag} ở GIỮA câu (có chữ trước và sau). Không mở đầu bằng {tag}, không kết thúc bằng {tag} (tránh kiểu "... cảm ơn {tag}").
+- Không mở đầu giống các bình luận đã có (đổi cách vào câu: hỏi, kể, đồng tình, góp ý...).
 - Tối đa 2 emoji. Không hashtag. Không link, không số điện thoại, không Zalo, không "inbox"/"ib".
 - Không quảng cáo lộ liễu, không cam kết, không nói quá ("rẻ nhất", "100%").
 - Giọng tích cực: không phàn nàn, không nhắc "hoàn tiền", không chê thủ tục "rườm rà".
@@ -25,8 +27,8 @@ Luật bắt buộc:
 - {count_rule}
 - Viết tiếng Việt có dấu.
 - Độ dài {min_len}-{max_len} ký tự (chưa tính phần tag).
-- Bắt buộc có đúng 1 lần chuỗi {tag} (đúng nguyên văn, kể cả dấu ngoặc nhọn), nó sẽ được thay bằng tag tên Page "{page_name}". Ví dụ: "anh/chị để lại hành trình, {tag} báo giá và giờ bay phù hợp nhé".
-- TUYỆT ĐỐI không viết như khách hàng: không "mình đã đặt vé ở đây", không khen Page, không "cảm ơn {tag}".
+- KHÔNG tag Page (Page không tự tag chính mình): không viết {tag}, không viết "@", tự xưng "bên em" hoặc "Heybay". Ví dụ: "anh/chị để lại hành trình, bên em báo giá và giờ bay phù hợp nhé".
+- TUYỆT ĐỐI không viết như khách hàng: không "mình đã đặt vé ở đây", không khen Page, không "cảm ơn" chính Page.
 - Tối đa 2 emoji. Không hashtag. Không link, không số điện thoại, không Zalo, không "inbox"/"ib" (có thể nói "nhắn tin cho Page").
 - Không cam kết, không nói quá ("rẻ nhất", "100%"), không nhắc "hoàn tiền".
 - Không lặp lại ý hoặc câu chữ của các bình luận đã có (nếu được cho)."""
@@ -39,11 +41,12 @@ PAGE_ANGLES = [
     "mời anh/chị nhắn tin cho Page nếu cần tư vấn chặng bay khác",
 ]
 
+# Comment đứng tên Page: KHÔNG có {TAG} (Page không tự tag chính mình — plan 5.2a)
 PAGE_TEMPLATES = [
-    "Anh/chị cần tư vấn chặng bay trong bài cứ để lại hành trình và ngày bay, {TAG} báo giá ngay nhé ✈️",
-    "Bên em còn nhiều lựa chọn giờ bay cho dịp này, anh/chị nhắn tin cho {TAG} để được hỗ trợ sớm ạ",
-    "Anh/chị nhớ kiểm tra kỹ hành lý trước ngày bay nha, cần hỏi thêm cứ bình luận để {TAG} hỗ trợ ạ",
-    "Heybay chúc anh/chị có chuyến đi thật vui, theo dõi {TAG} để cập nhật vé mới mỗi ngày nhé",
+    "Anh/chị cần tư vấn chặng bay trong bài cứ để lại hành trình và ngày bay, bên em báo giá ngay nhé ✈️",
+    "Bên em còn nhiều lựa chọn giờ bay cho dịp này, anh/chị nhắn tin cho Page để được hỗ trợ sớm ạ",
+    "Anh/chị nhớ kiểm tra kỹ hành lý trước ngày bay nha, cần hỏi thêm cứ bình luận để bên em hỗ trợ ạ",
+    "Heybay chúc anh/chị có chuyến đi thật vui, theo dõi Page để cập nhật vé mới mỗi ngày nhé",
 ]
 
 # Câu kiểu khách hàng -> không hợp với comment đứng tên Page

@@ -3,7 +3,7 @@ share = vào group → share → xác minh; comment = vào group (nếu cần) �
 Không mở trình duyệt thật: browser_context được thay bằng bản giả có đếm số lần mở."""
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -162,7 +162,7 @@ def _fake_steps(monkeypatch, join_status="joined"):
     return used
 
 
-def test_share_job_opens_browser_once(share_env, opens, monkeypatch):
+def test_share_job_opens_browser_once(share_env, opens, monkeypatch, no_join_wait):
     db, sh = share_env
     used = _fake_steps(monkeypatch)
     asyncio.run(w.process_job(db, sh, "t"))
@@ -223,7 +223,7 @@ def _fake_comment_steps(monkeypatch):
     return used
 
 
-def test_comment_join_and_post_one_session(cmt_env, opens, monkeypatch):
+def test_comment_join_and_post_one_session(cmt_env, opens, monkeypatch, no_join_wait):
     db, c, P, A, G = cmt_env
     used = _fake_comment_steps(monkeypatch)
     asyncio.run(cw._run_browser(db, c, P, "t"))
@@ -238,3 +238,67 @@ def test_comment_member_already_opens_once(cmt_env, opens, monkeypatch):
     used = _fake_comment_steps(monkeypatch)
     asyncio.run(cw._run_browser(db, c, P, "t"))
     assert [s for s, _ in used] == ["comment"] and opens["opened"] == 1
+
+
+# ------------------------------------------------------------------ plan 3.5: share tuân giới hạn xin vào group / ngày
+
+def _use_up_join_quota(db, acc_id, groups):
+    """Acc đã bấm tham gia đủ MAX_DAILY_JOIN_PER_ACC group hôm nay (requested_at = bây giờ)."""
+    for g in groups:
+        gm.record(db, acc_id, g.id, "joined")
+    db.get(Account, acc_id).last_action_at = datetime.now(timezone.utc) - timedelta(hours=7)   # đã nghỉ đủ (3.2)
+    db.flush()
+
+
+def _other_groups(db, n):
+    gs = [Group(fb_group_id=f"t_q_g{i}", name=f"TEST q{i}", url=f"https://www.facebook.com/groups/t_q_g{i}",
+                status="active", fail_count=0, join_fail_count=0) for i in range(n)]
+    db.add_all(gs)
+    db.flush()
+    return gs
+
+
+def test_share_join_limit_no_join_no_browser(share_env, opens, monkeypatch):
+    db, sh = share_env
+    limit = gm.get_settings().MAX_DAILY_JOIN_PER_ACC
+    _use_up_join_quota(db, sh.account_id, _other_groups(db, limit))
+    assert gm.join_quota_left(db, sh.account_id) == 0
+    used = _fake_steps(monkeypatch)
+    asyncio.run(w.process_job(db, sh, "t"))
+    assert used == [] and opens["opened"] == 0                     # không bấm tham gia, không mở trình duyệt
+    assert sh.status == "join_limit" and str(limit) in sh.error_message
+    assert not gm.is_member(db, sh.account_id, sh.group_id)
+
+
+def test_share_member_still_shares_when_quota_used(share_env, opens, monkeypatch, no_join_wait):
+    db, sh = share_env
+    limit = gm.get_settings().MAX_DAILY_JOIN_PER_ACC
+    target = db.get(Group, sh.group_id)
+    _use_up_join_quota(db, sh.account_id, [target] + _other_groups(db, limit - 1))   # đã vào group này rồi
+    assert gm.join_quota_left(db, sh.account_id) == 0
+    used = _fake_steps(monkeypatch, join_status="already_member")
+    asyncio.run(w.process_job(db, sh, "t"))
+    assert [s for s, _ in used] == ["join", "share", "verify"] and opens["opened"] == 1
+    assert sh.status == "shared"
+
+
+def test_share_joins_when_quota_left(share_env, opens, monkeypatch, no_join_wait):
+    db, sh = share_env
+    limit = gm.get_settings().MAX_DAILY_JOIN_PER_ACC
+    _use_up_join_quota(db, sh.account_id, _other_groups(db, limit - 1))   # còn đúng 1 suất
+    assert gm.join_quota_left(db, sh.account_id) == 1
+    used = _fake_steps(monkeypatch)
+    asyncio.run(w.process_job(db, sh, "t"))
+    assert [s for s, _ in used] == ["join", "share", "verify"] and sh.status == "shared"
+    assert gm.join_quota_left(db, sh.account_id) == 0              # lần bấm này đã tính vào suất
+
+
+def test_share_old_joins_do_not_count(share_env, opens, monkeypatch, no_join_wait):
+    db, sh = share_env
+    limit = gm.get_settings().MAX_DAILY_JOIN_PER_ACC
+    _use_up_join_quota(db, sh.account_id, _other_groups(db, limit))
+    db.query(gm.AccountGroup).filter(gm.AccountGroup.account_id == sh.account_id).update(
+        {"requested_at": datetime(2020, 1, 1, tzinfo=timezone.utc)})   # bấm từ hôm trước -> hôm nay còn suất
+    used = _fake_steps(monkeypatch)
+    asyncio.run(w.process_job(db, sh, "t"))
+    assert [s for s, _ in used][:1] == ["join"] and sh.status == "shared"

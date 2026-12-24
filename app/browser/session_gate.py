@@ -25,8 +25,20 @@ LOCK_TIMEOUT = "3s"
 ENABLED = True                # test tắt đi để các test mở trình duyệt không phải chờ 90 giây
 
 
-class SessionGateTimeout(RuntimeError):
-    """Chờ cổng quá FB_SESSION_GATE_MAX_WAIT_SECONDS."""
+class AccountBusy(RuntimeError):
+    """Acc đang được mở ở chỗ khác (worker khác hoặc mở tay) -> nơi gọi dời việc, không coi là lỗi (R1, R2)."""
+
+
+class SessionGateTimeout(AccountBusy):
+    """Chờ cổng quá FB_SESSION_GATE_MAX_WAIT_SECONDS (R2)."""
+
+
+class ProfileBusy(AccountBusy):
+    """Hồ sơ trình duyệt của acc đang bị 1 trình duyệt khác giữ (R1) — không mở phiên tạm thay thế."""
+
+    def __init__(self, fb_uid: str, why: str):
+        super().__init__(f"acc {fb_uid}: {why}")
+        self.why = why
 
 
 def _settings():

@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -23,11 +24,13 @@ class Settings(BaseSettings):
     N_GROUPS_PER_POST: int = 5
     SHARE_DELAY_MINUTES: int = 5
     SHARE_JITTER_MINUTES: int = 3
-    ACCOUNT_COOLDOWN_HOURS: int = 3
+    # Plan 3.2: 1 mốc nghỉ CHUNG cho mọi thao tác của acc (share, comment, bấm tham gia group) — accounts.last_action_at
+    ACCOUNT_COOLDOWN_HOURS: int = 6
     GROUP_COOLDOWN_MINUTES: int = 45
     PAIR_COOLDOWN_DAYS: int = 30
-    MAX_DAILY_SHARE_PER_ACC: int = 8
-    MAX_DAILY_COMMENT_PER_ACC: int = 8
+    MAX_DAILY_SHARE_PER_ACC: int = 4
+    MAX_DAILY_COMMENT_PER_ACC: int = 3
+    MAX_ACTIONS_PER_ACC_DAY: int = 6         # trần TỔNG share + comment + bấm tham gia group / acc / ngày (00:00 giờ VN)
     # Loại group khỏi pool share:
     GROUP_MAX_FAIL: int = 3                 # groups.fail_count >= ngưỡng (lỗi share + bị từ chối/gỡ)
     GROUP_REJECT_LOOKBACK_DAYS: int = 7     # cửa sổ xét lịch sử bị từ chối/gỡ
@@ -49,7 +52,7 @@ class Settings(BaseSettings):
     # ===== Comment (Task 2) =====
     AUTO_COMMENT: bool = False               # bài mới có tự tạo comment không
     N_COMMENTS_PER_POST: int = 2
-    COMMENT_ACCOUNT_COOLDOWN_HOURS: int = 6  # tách riêng với cooldown share
+    # COMMENT_ACCOUNT_COOLDOWN_HOURS: bỏ từ plan 3.2 — comment dùng chung ACCOUNT_COOLDOWN_HOURS (.env cũ còn dòng này vẫn chạy)
     COMMENT_DELAY_MINUTES: int = 5           # khoảng cách giữa 2 comment
     COMMENT_JITTER_MINUTES: int = 3          # + ngẫu nhiên 0..N phút
     COMMENT_POST_MAX_AGE_HOURS: int = 24     # chỉ tự comment bài đăng trong N giờ gần đây (bật AUTO_COMMENT không quét bài cũ)
@@ -64,6 +67,17 @@ class Settings(BaseSettings):
     GROUP_POST_REQUIRE_QUESTION: bool = False  # True: chỉ chọn bài hỏi; False: bài hỏi ưu tiên trước, bài thường vẫn chọn
     GROUP_POSTS_PER_GROUP: int = 2           # mỗi lần quét 1 group lưu tối đa N bài
     MAX_DAILY_JOIN_PER_ACC: int = 2          # tìm bài / comment: mỗi acc bấm tham gia tối đa N group mới / ngày
+    WARMUP: bool = True                      # mở phiên mới thì lướt bảng tin trước khi làm việc (plan 3.6)
+    WARMUP_SECONDS_MIN: float = 15
+    WARMUP_SECONDS_MAX: float = 45
+    # Plan 3.7 nuôi acc: làm xong việc thì đọc thêm (bảng tin / group đã vào / thông báo) trong CÙNG phiên, chỉ đọc.
+    # Mặc định tắt. AUTO_WARMUP_ACCOUNTS: id acc thí điểm, vd "12,15" ("*" = mọi acc; trống = không acc nào).
+    AUTO_WARMUP: bool = False
+    AUTO_WARMUP_ACCOUNTS: str = ""
+    AUTO_WARMUP_SECONDS_MIN: float = 180
+    AUTO_WARMUP_SECONDS_MAX: float = 360
+    ACTIVE_HOURS: str = "07:00-23:00"        # giờ VN acc được share/comment/vào group (plan 3.3); trống = không giới hạn
+    JOIN_TO_ACTION_HOURS: float = 12         # vào group xong chờ N giờ mới share / comment trong group đó (0 = không chờ)
     COMMENT_MIN_LEN: int = 30
     COMMENT_MAX_LEN: int = 250
     # Tag Page: API dùng TAG_PAGE_ID; browser gõ @ + tên rồi chọn gợi ý khớp TAG_PAGE_NAME;
@@ -83,12 +97,22 @@ class Settings(BaseSettings):
     BROWSER_CHANNEL: str = "auto"
     # Plan 1.3: mỗi acc 1 hồ sơ trình duyệt trên đĩa (sessions/profiles/<uid>); false = phiên tạm như trước
     BROWSER_PROFILES: bool = True
+    # Plan R5: bộ nhớ đệm của 1 hồ sơ (HTTP, JS, đồ hoạ) vượt mức này thì dọn trước lần mở sau; 0 = không dọn.
+    # Chỉ xoá bộ nhớ đệm — cookie, localStorage, lịch sử giữ nguyên (xem app/browser/profile_cache.py)
+    PROFILE_CACHE_MAX_MB: int = 300
     # Plan 3.1: 2 lần mở trình duyệt của CÙNG 1 acc cách nhau >= GAP + ngẫu nhiên 0..JITTER giây (tính từ lúc đóng)
     FB_SESSION_GAP_SECONDS: int = 90
     FB_SESSION_GAP_JITTER_SECONDS: int = 60
     FB_SESSION_GATE_MAX_WAIT_SECONDS: int = 1500   # chờ quá lâu thì báo lỗi thay vì treo worker
 
     LOG_LEVEL: str = "INFO"
+
+    @field_validator("ACTIVE_HOURS")
+    @classmethod
+    def _check_active_hours(cls, v: str) -> str:
+        from app.scheduler.active_hours import parse   # import muộn: active_hours cần get_settings
+        parse(v)                                       # sai dạng -> báo lỗi ngay lúc khởi động, không chờ tới lúc chạy
+        return v
 
     class Config:
         env_file = ".env"

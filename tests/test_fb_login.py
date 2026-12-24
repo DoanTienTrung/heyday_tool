@@ -55,11 +55,11 @@ class Stop(Exception):
 def launch_spy(monkeypatch):
     seen = {}
 
-    async def spy_profile(p, user_data_dir, fp, headless=True, proxy=None):
+    async def spy_profile(p, user_data_dir, fp, headless=True, proxy=None, opened=None):
         seen.update(headless=headless, proxy=proxy, profile=user_data_dir.name, device=fp.get("screen"))
         raise Stop()
 
-    async def spy_temp(p, headless=True, proxy=None):       # hồ sơ hỏng -> phiên tạm, vẫn đúng proxy
+    async def spy_temp(p, headless=True, proxy=None, **kw):       # R1: hồ sơ lỗi -> KHÔNG mở phiên tạm
         seen.update(temp_proxy=proxy)
         raise Stop()
     monkeypatch.setattr(ctx, "launch_profile", spy_profile)
@@ -71,7 +71,7 @@ def test_auto_login_launches_with_account_proxy(accounts, launch_spy):
     assert asyncio.run(fla.auto_login("t_login_px", "pw")) is False          # Stop -> coi như lỗi, không văng
     assert launch_spy["headless"] is True and launch_spy["proxy"] == PROXY
     assert launch_spy["profile"] == "t_login_px" and launch_spy["device"]          # hồ sơ + cấu hình thiết bị của acc
-    assert launch_spy["temp_proxy"] == PROXY
+    assert "temp_proxy" not in launch_spy                                         # R1: không mở phiên tạm
 
 
 def test_interactive_login_launches_with_account_proxy(accounts, launch_spy):

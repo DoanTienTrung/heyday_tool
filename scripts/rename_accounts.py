@@ -10,8 +10,8 @@ Form (đã kiểm tra bằng ảnh): https://accountscenter.facebook.com/profile
 Các bước SAU nút đó (xác nhận / hỏi mật khẩu) chưa kiểm chứng -> chụp ảnh từng bước, gặp lạ thì dừng.
 
 Usage:
-    python scripts/rename_accounts.py --uid 61596722406291            # dry-run 1 acc
-    python scripts/rename_accounts.py --uid 61596722406291 --apply    # đổi thật 1 acc
+    python scripts/rename_accounts.py --uid <uid>            # dry-run 1 acc
+    python scripts/rename_accounts.py --uid <uid> --apply    # đổi thật 1 acc
     python scripts/rename_accounts.py --all --apply --delay 1800      # nhiều acc, cách nhau 30 phút
     python scripts/rename_accounts.py --uids 615...,615... --apply    # vài acc chọn sẵn, cách nhau 30 phút
 """

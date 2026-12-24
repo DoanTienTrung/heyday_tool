@@ -80,22 +80,24 @@ def test_newer_db_cookies_restore_profile(acc, db, isolated_cookies):
 
 
 @pytest.mark.browser
-def test_locked_profile_falls_back_to_temp_session(acc, monkeypatch):
-    warns = []
-    monkeypatch.setattr(ctx.logger, "warning", lambda m: warns.append(m))
+def test_locked_profile_is_busy_no_temp_session(acc, monkeypatch):
+    """R1 bằng Chrome thật: hồ sơ đang mở -> lần mở thứ 2 báo ProfileBusy, không mở phiên tạm; phiên 1 vẫn chạy."""
+    import app.browser.session_gate as sg
+
+    async def temp(*a, **k):
+        raise AssertionError("không được mở phiên tạm (R1)")
+    monkeypatch.setattr(ctx, "launch_browser", temp)
 
     async def nested():
         async with ctx.browser_context(acc, headless=True) as (page1, c1):
             await c1.route("**/*", fake)
             await page1.goto("https://www.facebook.com/")
-            await page1.evaluate("() => localStorage.setItem('k', 'v')")
-            async with ctx.browser_context(acc, headless=True) as (page2, c2):   # cùng acc, hồ sơ đang mở
-                await c2.route("**/*", fake)
-                await page2.goto("https://www.facebook.com/")
-                return await page2.evaluate("() => localStorage.getItem('k')"), c2.browser is not c1.browser
-    ls, separate = asyncio.run(nested())
-    assert ls is None and separate                                       # phiên tạm, không dính hồ sơ
-    assert any("Không mở được hồ sơ" in w for w in warns)
+            with pytest.raises(sg.ProfileBusy):
+                async with ctx.browser_context(acc, headless=True):          # cùng acc, hồ sơ đang mở
+                    pass
+            await page1.evaluate("() => localStorage.setItem('k', 'v')")     # phiên 1 không bị ảnh hưởng
+            return await page1.evaluate("() => localStorage.getItem('k')")
+    assert asyncio.run(nested()) == "v"
 
 
 @pytest.mark.browser
@@ -166,7 +168,9 @@ def test_launch_profile_channel_fallback_and_lock(fresh):
     fc = FakePersistent(missing={"chrome"})
     asyncio.run(ctx.launch_profile(SimpleNamespace(chromium=fc), fresh, {}))
     assert [c for c, _ in fc.calls][:2] == ["chrome", "chromium"]
+    assert ctx._missing_channels == {"chrome"}                          # R3: nhớ máy này không có chrome
     ctx._working_channel = None
+    ctx._missing_channels.clear()                                        # như tiến trình mới
     locked = FakePersistent(error=RuntimeError("Target page, context or browser has been closed"))
     with pytest.raises(RuntimeError, match="has been closed"):
         asyncio.run(ctx.launch_profile(SimpleNamespace(chromium=locked), fresh, {}))

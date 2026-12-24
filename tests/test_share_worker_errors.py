@@ -9,6 +9,7 @@ from app.db.models import Account, Group, Post, Share
 
 ERR_NET = "Page.goto: net::ERR_TIMED_OUT at https://www.facebook.com/reel/1/\nCall log:\n  - navigating to ..."
 J_OK = {"status": "joined", "note": ""}
+pytestmark = pytest.mark.usefixtures("no_join_wait")   # test các bước sau join; chờ sau join test ở test_join_wait.py
 
 
 @pytest.fixture

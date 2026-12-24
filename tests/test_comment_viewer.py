@@ -27,17 +27,17 @@ def w(db):
     db.add_all(a + [cp, page_post, grp, gpost]); db.flush()
     u = lambda n: f"https://fb.com/t_cv/p?comment_id={n}"
     c = {
-        "c1": Comment(post_id=page_post.id, account_id=a[0].id, strategy="browser", content="x", status="posted",
+        "c1": Comment(post_id=page_post.id, account_id=a[0].id, strategy="browser", content="x {TAG}", status="posted",
                       comment_url=u(1), comment_id="9_1", tag_succeeded=True),
-        "c2": Comment(post_id=page_post.id, account_id=a[1].id, strategy="browser", content="x", status="hidden",
+        "c2": Comment(post_id=page_post.id, account_id=a[1].id, strategy="browser", content="x {TAG}", status="hidden",
                       comment_url=u(2), comment_id="9_2", tag_succeeded=True),
-        "api": Comment(post_id=page_post.id, account_id=None, strategy="api", content="x", status="posted",
+        "api": Comment(post_id=page_post.id, account_id=None, strategy="api", content="x {TAG}", status="posted",
                        comment_url=u(3), comment_id="9_3"),
-        "pending": Comment(post_id=page_post.id, account_id=a[2].id, strategy="browser", content="x", status="pending"),
-        "no_url": Comment(post_id=page_post.id, account_id=a[0].id, strategy="browser", content="x", status="posted"),
-        "c6": Comment(post_id=page_post.id, account_id=a[3].id, strategy="browser", content="x", status="not_visible",
+        "pending": Comment(post_id=page_post.id, account_id=a[2].id, strategy="browser", content="x {TAG}", status="pending"),
+        "no_url": Comment(post_id=page_post.id, account_id=a[0].id, strategy="browser", content="x {TAG}", status="posted"),
+        "c6": Comment(post_id=page_post.id, account_id=a[3].id, strategy="browser", content="x {TAG}", status="not_visible",
                       comment_url=u(6), comment_id="9_6"),
-        "g1": Comment(post_id=gpost.id, account_id=a[0].id, strategy="browser", content="x", status="posted",
+        "g1": Comment(post_id=gpost.id, account_id=a[0].id, strategy="browser", content="x {TAG}", status="posted",
                       comment_url=gpost.url + "?comment_id=7", comment_id="1_7"),
     }
     db.add_all(c.values())
@@ -63,7 +63,7 @@ def test_pick_viewer_page_post(w):
     v, _ = cv.pick_viewer(db, w["post"], authors)
     assert v.id == a[4].id
     # acc5 đang bận (có comment running ở bài khác) -> acc3
-    db.add(Comment(post_id=w["gpost"].id, account_id=a[4].id, strategy="browser", content="x", status="running"))
+    db.add(Comment(post_id=w["gpost"].id, account_id=a[4].id, strategy="browser", content="x {TAG}", status="running"))
     db.flush()
     v, _ = cv.pick_viewer(db, w["post"], authors)
     assert v.id == a[2].id

@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import func
 
-from app.ai.comment_gen import render_for_display
+from app.ai.comment_gen import render_for_display, wants_tag
 from app.db.models import Account, Comment, Group, Post, Share
 
 VN = timezone(timedelta(hours=7))
@@ -92,6 +92,19 @@ def share_rows(db, shares: list[Share], labels: dict[str, str] | None = None) ->
     return rows
 
 
+TAG_TEXT = {"ok": "Có", "failed": "Không", "not_needed": "Không cần (comment của Page)"}
+
+
+def tag_state(c: Comment) -> str | None:
+    """Comment đã đăng (posted/hidden): ok | failed | not_needed (comment của Page cố ý không tag — plan 5.2a).
+    Chưa đăng: None. Dùng chung cho báo cáo và dashboard."""
+    if c.status not in ("posted", "hidden"):
+        return None
+    if not wants_tag(c.content):
+        return "not_needed"
+    return "ok" if c.tag_succeeded else "failed"
+
+
 def comment_rows(db, comments: list[Comment], labels: dict[str, str] | None = None) -> list[dict]:
     labels = labels or {}
     accs = _by_id(db, Account, (c.account_id for c in comments))
@@ -99,7 +112,6 @@ def comment_rows(db, comments: list[Comment], labels: dict[str, str] | None = No
     rows = []
     for c in comments:
         p = posts.get(c.post_id)
-        done = c.status in ("posted", "hidden")
         rows.append({
             "Mã comment": c.id,
             "Thời gian (giờ VN)": _vn(c.posted_at or c.claimed_at or c.scheduled_at),
@@ -108,7 +120,7 @@ def comment_rows(db, comments: list[Comment], labels: dict[str, str] | None = No
             "Link bài": p.url if p else "",
             "Người đăng": "Page (API)" if c.account_id is None else _acc(accs.get(c.account_id), c.account_id),
             "Nội dung": render_for_display(c.content or ""),
-            "Tag @Page": ("Có" if c.tag_succeeded else "Không") if done else "",
+            "Tag @Page": TAG_TEXT.get(tag_state(c), ""),
             "Trạng thái": _label(labels, c.status),
             "Mã trạng thái": c.status or "",
             "Link comment": c.comment_url or "",

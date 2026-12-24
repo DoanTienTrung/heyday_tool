@@ -7,12 +7,15 @@ AI sinh comment tiếng Việt cho 1 bài (Task 2 — B1). KHÔNG đụng Facebo
 Thứ tự: Gemini -> Groq -> mẫu có sẵn (template). Mỗi AI thử vài model (model trong config bị ngừng thì
 tự chuyển sang model dự phòng), mỗi model tối đa 2 lần nếu kết quả không qua luật lọc.
 
-Kết quả luôn chứa ĐÚNG 1 lần TAG_PLACEHOLDER ("{TAG}") để chỗ đăng thay bằng tag Page:
+Comment giọng khách (acc, voice="customer") chứa ĐÚNG 1 lần TAG_PLACEHOLDER ("{TAG}") để chỗ đăng thay bằng tag Page:
   - API:     text.replace("{TAG}", "@[<page_id>]")
   - Browser: gõ phần trước, gõ '@' + tên Page, chọn gợi ý, gõ phần sau.
+Comment giọng Page (voice="page", đăng bằng API đứng tên chính Page) KHÔNG có {TAG}: Page không tự tag mình (plan 5.2a).
 
 Luật lọc: độ dài COMMENT_MIN_LEN..COMMENT_MAX_LEN (tính cả tên Page khi đã tag), tối đa 2 emoji,
-không từ cấm (link, SĐT, zalo, hashtag, nói quá...), không giống comment đã có của cùng bài.
+không từ cấm (link, SĐT, zalo, hashtag, nói quá...), và so với các comment đã có của cùng bài (plan 5.2a):
+không giống >= SIMILARITY_LIMIT, không mở đầu bằng cùng SAME_OPENING_WORDS chữ, mỗi bài tối đa 1 comment
+có tag ở đầu và 1 comment có tag ở cuối (còn lại tag nằm giữa câu).
 """
 from __future__ import annotations
 
@@ -37,7 +40,9 @@ GEMINI_FALLBACK_MODELS = ["gemini-flash-latest", "gemini-2.5-flash"]
 GROQ_FALLBACK_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 HTTP_TIMEOUT = 25          # gemini-flash-latest hay quá tải: chờ lâu thì chuyển model khác
 MAX_EMOJI = 2
-SIMILARITY_LIMIT = 0.75          # giống >= 75% so với comment đã có -> loại
+SIMILARITY_LIMIT = 0.6           # giống >= 60% so với comment đã có -> loại (plan 5.2a: trước là 0.75)
+SAME_OPENING_WORDS = 3           # mở đầu bằng cùng 3 chữ với comment đã có -> loại
+PAGE_SELF = "bên em"             # comment của Page lỡ có {TAG} -> thay bằng cách Page tự xưng
 MIN_OWN_LEN = 20                 # phần chữ tự viết (không tính tên Page) tối thiểu bao nhiêu ký tự
 TRIES_PER_MODEL = 2
 
@@ -104,11 +109,36 @@ def _similar(a: str, b: str) -> float:
     return SequenceMatcher(None, norm(a), norm(b)).ratio()
 
 
+def wants_tag(text: str | None) -> bool:
+    """Comment này có định tag Page không (comment của Page thì không — plan 5.2a)."""
+    return TAG_PLACEHOLDER in (text or "")
+
+
+def tag_position(text: str | None) -> str | None:
+    """start | middle | end (bỏ qua dấu câu / emoji); None = không có tag."""
+    if not wants_tag(text):
+        return None
+    before, _, after = text.partition(TAG_PLACEHOLDER)
+    if not re.search(r"\w", before):
+        return "start"
+    if not re.search(r"\w", after):
+        return "end"
+    return "middle"
+
+
+def _opening(text: str) -> str:
+    words = re.sub(r"[\W_]+", " ", text.replace(TAG_PLACEHOLDER, " ").lower()).split()
+    return " ".join(words[:SAME_OPENING_WORDS]) if len(words) >= SAME_OPENING_WORDS else ""
+
+
 def validate_comment(text: str, existing: list[str], page_name: str, voice: str = "customer") -> str | None:
     """None = đạt. Ngược lại trả về lý do bị loại."""
     s = get_settings()
     n_tag = text.count(TAG_PLACEHOLDER)
-    if n_tag != 1:
+    if voice == "page":
+        if n_tag or re.search(r"@\w", text):
+            return "comment của Page không tự tag Page"
+    elif n_tag != 1:
         return f"cần đúng 1 {TAG_PLACEHOLDER}, có {n_tag}"
     own = re.sub(r"[\W_]+", " ", text.replace(TAG_PLACEHOLDER, "")).strip()
     if len(own) < MIN_OWN_LEN:
@@ -128,21 +158,38 @@ def validate_comment(text: str, existing: list[str], page_name: str, voice: str 
         for rx in _PAGE_BANNED_RE:
             if m := rx.search(text):
                 return f"giọng khách, không hợp comment của Page ('{m.group(0)}')"
+    pos, opening = tag_position(text), _opening(text)
     for old in existing:
-        if old and (r := _similar(text, old)) >= SIMILARITY_LIMIT:
+        if not old:
+            continue
+        if (r := _similar(text, old)) >= SIMILARITY_LIMIT:
             return f"giống comment đã có {r:.0%}"
+        if opening and opening == _opening(old):
+            return f"mở đầu giống comment đã có ('{opening}')"
+        if pos in ("start", "end") and tag_position(old) == pos:
+            return f"tag ở {'đầu' if pos == 'start' else 'cuối'} câu như comment đã có"
     return None
 
 
-def _ensure_tag(text: str, voice: str = "customer") -> str:
-    """Model quên tag -> gắn vào cuối câu cho tự nhiên."""
+_ADD_TAG = [                          # model quên tag -> gắn thêm (vị trí, mẫu)
+    ("middle", "{base}, để mình hỏi {tag} thêm nha"),
+    ("middle", "{base}, chắc mình nhắn {tag} hỏi thêm"),
+    ("end", "{base} — cảm ơn {tag}"),
+]
+
+
+def _ensure_tag(text: str, voice: str = "customer", existing: list[str] | None = None) -> str:
+    """Giọng khách quên tag -> gắn thêm, ưu tiên vị trí chưa có ở bài (không dồn hết về cuối câu).
+    Giọng Page: bỏ tag (Page không tự tag mình) -> thay bằng cách Page tự xưng."""
+    if voice == "page":
+        return text.replace(TAG_PLACEHOLDER, PAGE_SELF)
     if TAG_PLACEHOLDER in text:
         return text
     if not re.search(r"\w", text):
         return ""                    # dòng rỗng / chỉ có dấu -> bỏ, không gắn tag vào khoảng trống
-    if voice == "page":
-        return f"{text.rstrip(' .!')}, {TAG_PLACEHOLDER} luôn sẵn sàng hỗ trợ anh/chị ạ"
-    return f"{text.rstrip(' .!')} — cảm ơn {TAG_PLACEHOLDER}"
+    taken = {tag_position(e) for e in existing or []}
+    options = [tpl for pos, tpl in _ADD_TAG if pos == "middle" or pos not in taken]
+    return random.choice(options).format(base=text.rstrip(" .!"), tag=TAG_PLACEHOLDER)
 
 
 # ------------------------------------------------------------------ gọi AI
@@ -260,7 +307,7 @@ def generate_comment_detailed(post_text: str, post_source: str = "heyday_page", 
                     logger.debug(f"comment_gen {provider}/{model} lỗi: {e}")
                     model_dead = True
                     break
-                text = _ensure_tag(_clean(raw), voice)
+                text = _ensure_tag(_clean(raw), voice, existing)
                 reason = validate_comment(text, existing, page_name, voice)
                 if reason is None:
                     return CommentResult(text, provider, model, attempts)
@@ -315,7 +362,7 @@ def generate_comment_batch(post_text: str, post_source: str = "heyday_page", k: 
                 logger.debug(f"comment_gen batch {provider}/{model} lỗi: {e}")
                 continue                      # model lỗi -> model dự phòng
             for line in (raw or "").splitlines():
-                text = _ensure_tag(_clean(_NUMBERING_RE.sub("", line)), voice)
+                text = _ensure_tag(_clean(_NUMBERING_RE.sub("", line)), voice, taken())
                 if len(text) < 10:
                     continue
                 reason = validate_comment(text, taken(), page_name, voice)

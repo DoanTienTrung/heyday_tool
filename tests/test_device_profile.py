@@ -142,11 +142,16 @@ def test_browser_uses_and_keeps_profile(db, isolated_cookies):
     m1, pop = asyncio.run(_open_and_read(a))
     prof = _stored(db, "t_fp_b1")
     assert fpm.is_profile(prof)
+    assert prof["channel"] == ctx._working_channel in ("chrome", "chromium")      # R3: gắn kênh lần mở đầu
     assert m1["screen"] == [prof["screen"]["width"], prof["screen"]["height"]]
     assert m1["inner"] == [prof["width"], prof["height"]]
     assert abs(m1["dpr"] - prof["device_scale_factor"]) < 0.01
     assert m1["languages"] == prof["languages"]
-    assert "Headless" not in m1["ua"] and m1["pv"].count(".") == 2       # platformVersion thật, 3 số
+    assert "Headless" not in m1["ua"]
+    if fpm.real_os() == "Linux":
+        assert m1["pv"] == ""                                              # Chromium trên Linux báo rỗng (D.0)
+    else:
+        assert m1["pv"].count(".") == 2                                    # platformVersion thật, 3 số
     assert pop["languages"] == prof["languages"] and pop["pv"] == m1["pv"]
 
     m2, _ = asyncio.run(_open_and_read(a))                                # mở lại: y hệt
