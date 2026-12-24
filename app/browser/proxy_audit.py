@@ -1,13 +1,16 @@
 """
 Cảnh báo proxy của các acc (plan 2.2) — hàm thuần, dùng chung cho dashboard (tab Cài đặt) và scripts/check_proxies.py.
 
-Dữ liệu lấy từ fingerprint_json mà `check_proxies.py --apply` ghi: proxy_ip (IP ra ngoài), country, proxy_checked_at.
+Dữ liệu lấy từ fingerprint_json mà `check_proxies.py --apply` ghi: proxy_ip (IP ra ngoài), country, proxy_checked_at,
+và (plan 2.3) proxy_ip_prev / proxy_ip_changed_at / proxy_ip_history khi cùng proxy bị đổi IP ra ngoài.
 
 Mức cảnh báo:
   red    — 2+ acc cùng IP ra ngoài, hoặc cùng y hệt 1 proxy (Facebook gom các acc đó thành 1 người)
          — acc chưa có proxy (chạy bằng IP của máy)
   yellow — IP ngoài Việt Nam (acc người Việt mà vào từ Mỹ/Đức...)
          — nhiều acc cùng máy chủ proxy (khác cổng): proxy xoay thường ra IP khác nhau, nhưng nên để ý
+         — cùng proxy bị đổi IP ra ngoài trong IP_CHANGE_WARN_DAYS ngày (proxy tĩnh bị nhà mạng reset /
+           DNS của proxy domain trỏ sang IP mới) — Facebook thấy acc "đổi mạng"
   grey   — chưa kiểm tra proxy / kiểm tra đã lâu
 Acc checkpoint đã bỏ: không cảnh báo riêng cho nó, nhưng vẫn tính khi so trùng IP (Facebook vẫn nối được).
 """
@@ -17,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 STALE_DAYS = 7
+IP_CHANGE_WARN_DAYS = 7                      # plan 2.3: cảnh báo đổi IP trong bao nhiêu ngày kể từ lúc phát hiện
+VN = timezone(timedelta(hours=7))            # giờ hiện trong cảnh báo: giờ Việt Nam như phần còn lại của tool
 SKIP_OWN_WARNINGS = ("checkpoint",)          # acc đã bỏ: không cảnh báo riêng
 LEVEL_ORDER = {"red": 0, "yellow": 1, "grey": 2}
 
@@ -49,12 +54,40 @@ def proxy_host(p: dict | None) -> str | None:
     return _split(p).hostname if p else None
 
 
-def _checked_at(fp: dict) -> datetime | None:
+def _ts(raw) -> datetime | None:
     try:
-        t = datetime.fromisoformat(fp.get("proxy_checked_at"))
+        t = datetime.fromisoformat(raw)
         return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
+
+
+def _checked_at(fp: dict) -> datetime | None:
+    return _ts(fp.get("proxy_checked_at"))
+
+
+def _changes_in_window(fp: dict, now: datetime) -> int:
+    """Số lần đổi IP trong IP_CHANGE_WARN_DAYS ngày gần đây (theo proxy_ip_history)."""
+    lo = now - timedelta(days=IP_CHANGE_WARN_DAYS)
+    n = 0
+    for h in fp.get("proxy_ip_history") or []:
+        t = _ts(h.get("at")) if isinstance(h, dict) else None
+        if t and lo <= t <= now:
+            n += 1
+    return n
+
+
+def ip_change_note(fp: dict, now: datetime) -> str | None:
+    """Plan 2.3: 'đổi IP ra ngoài cũ → mới lúc ...' nếu cùng proxy bị đổi IP trong IP_CHANGE_WARN_DAYS ngày.
+    None = không đổi / đã lâu / chưa từng kiểm tra."""
+    fp = fp or {}
+    t = _ts(fp.get("proxy_ip_changed_at"))
+    if t is None or now - t > timedelta(days=IP_CHANGE_WARN_DAYS):
+        return None
+    old, new = fp.get("proxy_ip_prev") or "?", fp.get("proxy_ip") or "?"
+    n = _changes_in_window(fp, now)
+    return (f"đổi IP ra ngoài {old} → {new} lúc {t.astimezone(VN):%H:%M %d/%m}"
+            + (f" ({n} lần trong {IP_CHANGE_WARN_DAYS} ngày — hỏi lại nơi bán proxy)" if n > 1 else ""))
 
 
 def _ids(accs) -> str:
@@ -106,6 +139,10 @@ def proxy_warnings(accounts, now: datetime | None = None, fps: dict | None = Non
             out.append({"level": "yellow", "ids": [a.id],
                         "text": f"Acc #{a.id} đi IP nước ngoài ({fp['country']}, {fp.get('proxy_ip')}) — "
                                 f"nên đổi sang proxy Việt Nam"})
+        note = ip_change_note(fp, now)
+        if note:
+            out.append({"level": "yellow", "ids": [a.id],
+                        "text": f"Acc #{a.id} {note} — cùng proxy mà IP ra ngoài đổi, Facebook thấy acc đổi mạng"})
         if now - t > timedelta(days=STALE_DAYS):
             out.append({"level": "grey", "ids": [a.id],
                         "text": f"Acc #{a.id} kiểm tra proxy đã {(now - t).days} ngày — nên kiểm tra lại"})

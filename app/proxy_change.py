@@ -5,6 +5,7 @@ Quy tắc:
   - proxy chết (thử lại 1 lần) / IP thoát trùng IP của acc khác                       -> lỗi, không lưu
   - IP nước ngoài                                                                       -> cảnh báo, vẫn cho lưu
   - lưu: proxy cũ vào proxy_prev_url, cấu hình thiết bị theo IP mới (múi giờ, ngôn ngữ),
+         (2.3) đây là đổi proxy CÓ CHỦ ĐÍCH nên không tính là "bị đổi IP" (track_change=False),
          XOÁ mốc mở thử (trial_ok_at) và acc đang active -> paused: phải mở thử lại qua IP mới rồi mới bật active
          (sự cố #12: acc chạy ngay trên IP mới khi chưa kiểm tra đăng nhập).
 Không bao giờ trả user/mật khẩu proxy ra ngoài (chỉ host:port)."""
@@ -95,7 +96,7 @@ def apply_proxy_change(db, acc, chk: ProxyCheck, now: datetime | None = None) ->
     acc.proxy_prev_url = acc.proxy_url
     acc.proxy_url = json.dumps(chk.proxy)
     acc.proxy_changed_at = now
-    acc.fingerprint_json = planned_profile(acc, chk.info, now)
+    acc.fingerprint_json = planned_profile(acc, chk.info, now, track_change=False)   # 2.3: đổi proxy có chủ đích
     acc.trial_ok_at = None
     paused = acc.status == "active"
     if paused:

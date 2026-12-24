@@ -115,9 +115,37 @@ def test_planned_profile():
     us = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=vn), INFO["10.2.2.2:7000"], now)
     assert us["timezone"] == "America/Chicago" and us["languages"][0] == us["locale"] == "vi-VN"
     assert {k: us[k] for k in ("screen", "width", "height")} == {k: vn[k] for k in ("screen", "width", "height")}
-    assert cp.describe_change(vn, us) == "múi giờ Asia/Ho_Chi_Minh → America/Chicago; thêm ngôn ngữ en-US,en"
+    assert cp.describe_change(vn, us) == ("múi giờ Asia/Ho_Chi_Minh → America/Chicago; thêm ngôn ngữ en-US,en; "
+                                         "⚠️ IP ra ngoài đã đổi 203.0.113.50 → 198.51.100.50 (2.3: profile bị đổi IP)")
     assert cp.describe_change(vn, vn, generated=True) == "sinh cấu hình thiết bị"        # IP VN: chỉ sinh, không thêm gì
     assert cp.describe_change(vn, vn) == "không đổi cấu hình"
+
+
+def test_planned_profile_records_ip_change():
+    """Plan 2.3: cùng proxy mà IP ra ngoài đổi -> ghi IP cũ + giờ đổi + lịch sử (tối đa IP_HISTORY_MAX)."""
+    t0 = datetime(2026, 12, 23, tzinfo=timezone.utc)
+    acc = SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json={})
+    fp = cp.planned_profile(acc, {**INFO["10.1.1.1:6000"], "ip": "203.0.113.50"}, t0)
+    assert "proxy_ip_prev" not in fp and "proxy_ip_changed_at" not in fp        # lần đầu: chưa gọi là đổi
+    same = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=fp),
+                              {**INFO["10.1.1.1:6000"], "ip": "203.0.113.50"}, t0)
+    assert "proxy_ip_prev" not in same                                          # IP không đổi
+    moved = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=fp),
+                               {**INFO["10.1.1.1:6000"], "ip": "203.0.113.77"}, t0)
+    assert moved["proxy_ip"] == "203.0.113.77" and moved["proxy_ip_prev"] == "203.0.113.50"
+    assert moved["proxy_ip_changed_at"] == t0.isoformat(timespec="seconds")
+    assert moved["proxy_ip_history"] == [{"from": "203.0.113.50", "to": "203.0.113.77",
+                                          "at": t0.isoformat(timespec="seconds")}]
+    many = {**fp, "proxy_ip_history": [{"from": f"1.1.1.{i}", "to": f"1.1.1.{i + 1}", "at": t0.isoformat()}
+                                       for i in range(cp.IP_HISTORY_MAX + 3)]}
+    capped = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=many),
+                                {**INFO["10.1.1.1:6000"], "ip": "203.0.113.88"}, t0)
+    assert len(capped["proxy_ip_history"]) == cp.IP_HISTORY_MAX and capped["proxy_ip_history"][-1]["to"] == "203.0.113.88"
+    # đổi proxy có chủ đích (4.3): không tính là bị đổi IP, bỏ cảnh báo cũ
+    clean = cp.planned_profile(SimpleNamespace(fb_uid="t_cpx_x", fingerprint_json=moved),
+                               INFO["10.2.2.2:7000"], t0, track_change=False)
+    assert "proxy_ip_prev" not in clean and "proxy_ip_changed_at" not in clean
+    assert clean["proxy_ip_history"] == moved["proxy_ip_history"]
 
 
 def test_check_accounts_retries_network_error_once():

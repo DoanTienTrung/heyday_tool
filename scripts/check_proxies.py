@@ -8,6 +8,8 @@ Kiểm tra proxy của từng acc qua https://ipinfo.io/json (plan 2.1) — đi 
 
 In mỗi acc: proxy (host:port, KHÔNG in user/mật khẩu), sống/chết, IP ra ngoài, nước, thành phố, nhà mạng, múi giờ,
 và cấu hình thiết bị sẽ đổi thế nào. Nhiều acc dùng chung 1 proxy thì chỉ gọi ipinfo 1 lần.
+Plan 2.3: IP ra ngoài khác lần ghi trước -> in rõ "⚠️ IP ra ngoài đã đổi ..." và --apply ghi lại IP cũ/giờ đổi
+(proxy_ip_prev / proxy_ip_changed_at / proxy_ip_history) để dashboard + check_accounts.py cảnh báo.
 
 --apply (chỉ với proxy sống):
   - timezone = múi giờ của IP (IP Việt Nam -> Asia/Ho_Chi_Minh). Lý do: IP nước ngoài + giờ Việt Nam là mâu thuẫn
@@ -35,8 +37,8 @@ logger.add(sys.stderr, level="WARNING")
 
 from app.browser.proxy_audit import parse_proxy, proxy_label, proxy_warnings   # noqa: E402  (dùng chung với dashboard)
 
-from app.browser.proxy_check import (COUNTRY_LANGS, IPINFO_URL, TIMEOUT_S, TZ_ALIASES, VN_TZ,  # noqa: E402,F401
-                                     check_many, fetch_ipinfo, languages_for, mask, planned_profile,
+from app.browser.proxy_check import (COUNTRY_LANGS, IP_HISTORY_MAX, IPINFO_URL, TIMEOUT_S, TZ_ALIASES,  # noqa: E402,F401
+                                     VN_TZ, check_many, fetch_ipinfo, languages_for, mask, planned_profile,
                                      proxy_key, proxy_url_for_httpx)
 
 
@@ -50,6 +52,8 @@ def describe_change(old: dict | None, new: dict, generated: bool = False) -> str
     if (old.get("languages") or []) != new["languages"] and old.get("languages"):
         added = [x for x in new["languages"] if x not in old["languages"]]
         parts.append(f"thêm ngôn ngữ {','.join(added)}" if added else f"ngôn ngữ → {','.join(new['languages'])}")
+    if old.get("proxy_ip") and new.get("proxy_ip") and old["proxy_ip"] != new["proxy_ip"]:
+        parts.append(f"⚠️ IP ra ngoài đã đổi {old['proxy_ip']} → {new['proxy_ip']} (2.3: profile bị đổi IP)")
     return "; ".join(parts) or "không đổi cấu hình"
 
 

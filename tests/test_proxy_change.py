@@ -174,6 +174,17 @@ def test_revert_to_previous(db):
     assert a.fingerprint_json["proxy_ip"] == "198.51.100.21"
 
 
+def test_apply_clears_ip_change_warning(db):
+    """Plan 2.3: đổi proxy CÓ CHỦ ĐÍCH -> không tính là \"cùng proxy bị đổi IP ra ngoài\" (bỏ cảnh báo cũ)."""
+    a = make_acc(db)
+    a.fingerprint_json = {**a.fingerprint_json, "proxy_ip_prev": "198.51.100.20",
+                          "proxy_ip_changed_at": NOW.isoformat(timespec="seconds")}
+    chk = pc.check_new_proxy(db, a, new_text(), fetch=Net())
+    pc.apply_proxy_change(db, a, chk, now=NOW)
+    fp = a.fingerprint_json
+    assert fp["proxy_ip"] == "198.51.100.31" and "proxy_ip_prev" not in fp and "proxy_ip_changed_at" not in fp
+
+
 def test_migration_on_old_db(conn):
     mig = load_script("migrate_proxy_prev")
     conn.execute(text("ALTER TABLE accounts DROP COLUMN proxy_prev_url, DROP COLUMN proxy_changed_at"))  # huỷ cuối test

@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from app.browser.proxy_audit import parse_proxy, proxy_label, proxy_warnings
+from app.browser.proxy_audit import ip_change_note, parse_proxy, proxy_label, proxy_warnings
 
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 CHECKED = (NOW - timedelta(hours=1)).isoformat()
@@ -75,6 +75,39 @@ def test_no_secret_in_any_text():
     accs = [acc(1, "http://1.1.1.1:1", ip="9.9.9.9"), acc(2, "http://1.1.1.1:1", ip="9.9.9.9", country="US")]
     accs[1].proxy_url = accs[0].proxy_url
     assert all("BI_MAT" not in t and "u1" not in t for t in texts(proxy_warnings(accs, NOW)))
+
+
+# ------------------------------------------------------------------ plan 2.3: cùng proxy bị đổi IP ra ngoài
+def acc_changed(i, ip="9.9.9.9", ago=timedelta(minutes=30), history=None):
+    a = acc(i, "http://1.1.1.1:1", ip=ip)
+    when = (NOW - ago).isoformat(timespec="seconds")
+    a.fingerprint_json |= {"proxy_ip_prev": "8.8.8.8", "proxy_ip_changed_at": when,
+                           "proxy_ip_history": history or [{"from": "8.8.8.8", "to": ip, "at": when}]}
+    return a
+
+
+def test_ip_change_yellow_within_7_days():
+    w = proxy_warnings([acc_changed(3)], NOW)
+    assert texts(w, "yellow") == ["Acc #3 đổi IP ra ngoài 8.8.8.8 → 9.9.9.9 lúc 18:30 23/12 — "      # 11:30 UTC = 18:30 giờ VN
+                                  "cùng proxy mà IP ra ngoài đổi, Facebook thấy acc đổi mạng"]
+
+
+def test_ip_change_note_off_after_7_days_and_counts_repeats():
+    old = acc_changed(3, ago=timedelta(days=8))
+    assert ip_change_note(old.fingerprint_json, NOW) is None                     # quá 7 ngày: tự tắt
+    assert texts(proxy_warnings([old], NOW), "yellow") == []
+    at = (NOW - timedelta(minutes=30)).isoformat(timespec="seconds")
+    hist = [{"from": "1.1.1.1", "to": "8.8.8.8", "at": (NOW - timedelta(days=2)).isoformat(timespec="seconds")},
+            {"from": "8.8.8.8", "to": "9.9.9.9", "at": at}]
+    assert ip_change_note(acc_changed(3, history=hist).fingerprint_json, NOW) == (
+        "đổi IP ra ngoài 8.8.8.8 → 9.9.9.9 lúc 18:30 23/12 (2 lần trong 7 ngày — hỏi lại nơi bán proxy)")
+    assert ip_change_note({}, NOW) is None and ip_change_note({"proxy_ip_changed_at": "hỏng"}, NOW) is None
+
+
+def test_ip_change_note_uses_vn_time():
+    """20:00 UTC 22/12 = 03:00 sáng 23/12 giờ VN: ngày cũng phải theo giờ VN."""
+    fp = {"proxy_ip": "9.9.9.9", "proxy_ip_prev": "8.8.8.8", "proxy_ip_changed_at": "2026-12-22T20:00:00+00:00"}
+    assert ip_change_note(fp, NOW) == "đổi IP ra ngoài 8.8.8.8 → 9.9.9.9 lúc 03:00 23/12"
 
 
 def test_parse_and_label():

@@ -135,6 +135,18 @@ def test_timezone():
     assert ah.check_timezone(acc(fingerprint_json=make_profile(UID)), None, NOW)[0] == "WARN"
 
 
+def test_ip_change():
+    """Plan 2.3: cùng proxy mà IP ra ngoài đổi (ghi từ check_proxies.py --apply) -> WARN trong 7 ngày."""
+    assert ah.check_ip_change(acc(fingerprint_json=fp()), NOW) == ("PASS", "IP ra ngoài không đổi")
+    changed = fp(proxy_ip="113.9.9.9", proxy_ip_prev="113.1.1.1",
+                 proxy_ip_changed_at=(NOW - timedelta(hours=2)).isoformat(timespec="seconds"))
+    lv, msg = ah.check_ip_change(acc(fingerprint_json=changed), NOW)
+    assert lv == "WARN" and "113.1.1.1 → 113.9.9.9" in msg
+    long_ago = fp(proxy_ip_prev="113.1.1.1",
+                  proxy_ip_changed_at=(NOW - timedelta(days=9)).isoformat(timespec="seconds"))
+    assert ah.check_ip_change(acc(fingerprint_json=long_ago), NOW)[0] == "PASS"
+
+
 def test_shared_ip():
     a1 = acc(id=1, proxy_url="http://u:p@1.1.1.1:1", fingerprint_json=fp())
     a2 = acc(id=2, proxy_url="http://u:p@2.2.2.2:2", fingerprint_json=fp())

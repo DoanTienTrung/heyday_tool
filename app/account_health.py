@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 
 from app.browser import context as ctx
 from app.browser.fingerprint import is_profile, real_os
-from app.browser.proxy_audit import parse_proxy, proxy_label, proxy_warnings
+from app.browser.proxy_audit import ip_change_note, parse_proxy, proxy_label, proxy_warnings
 from app.browser.proxy_check import VN_TZ, check_many, fetch_ipinfo, planned_profile
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 RANK = {PASS: 0, WARN: 1, FAIL: 2}
-CHECKS = ("Trạng thái", "Cookie", "Hồ sơ", "Thiết bị", "Proxy", "Múi giờ", "Trùng IP")
+CHECKS = ("Trạng thái", "Cookie", "Hồ sơ", "Thiết bị", "Proxy", "Múi giờ", "IP đã đổi", "Trùng IP")
 LOGIN_COOKIES = ("c_user", "xs")
 DEAD_STATUSES = ("checkpoint", "banned")
 
@@ -181,6 +181,12 @@ def check_timezone(a, info: dict | None, now: datetime) -> tuple[str, str]:
     return PASS, f"{fp.get('timezone')} khớp IP"
 
 
+def check_ip_change(a, now: datetime) -> tuple[str, str]:
+    """Plan 2.3: cùng proxy mà IP ra ngoài đã đổi (ghi từ check_proxies.py --apply) trong mấy ngày qua."""
+    note = ip_change_note(a.fingerprint_json or {}, now)
+    return (WARN, note + " — xem lại proxy / hỏi nơi bán") if note else (PASS, "IP ra ngoài không đổi")
+
+
 def shared_ip_checks(accounts, infos: dict, now: datetime) -> dict:
     """{account_id: (level, chi tiết)} — acc dùng chung IP ra ngoài / chung proxy với acc khác (2.2)."""
     fresh = {a.id: planned_profile(a, infos[a.id], now) for a in accounts if (infos.get(a.id) or {}).get("ok")}
@@ -214,6 +220,7 @@ def account_report(accounts, *, online: bool = True, fetch=fetch_ipinfo, now: da
             "Thiết bị": check_device(a, channel_setting),
             "Proxy": check_proxy(a, info),
             "Múi giờ": check_timezone(a, info, now),
+            "IP đã đổi": check_ip_change(a, now),
             "Trùng IP": shared.get(a.id, (PASS, "không trùng acc nào")),
         }
         rows.append({"account": a, "checks": checks, "level": worst(lv for lv, _ in checks.values())})

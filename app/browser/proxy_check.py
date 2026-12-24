@@ -11,6 +11,7 @@ IPINFO_URL = "https://ipinfo.io/json"
 TIMEOUT_S = 15
 VN_TZ = "Asia/Ho_Chi_Minh"
 TZ_ALIASES = {"Asia/Saigon": VN_TZ}
+IP_HISTORY_MAX = 10                      # plan 2.3: giữ tối đa 10 lần đổi IP ra ngoài trong fingerprint_json
 # nước -> ngôn ngữ thêm vào sau tiếng Việt
 COUNTRY_LANGS = {
     "US": ["en-US", "en"], "CA": ["en-US", "en"], "GB": ["en-GB", "en"], "AU": ["en-AU", "en"],
@@ -92,12 +93,27 @@ def languages_for(current: list[str], country: str | None) -> list[str]:
     return langs
 
 
-def planned_profile(account, info: dict, now: datetime) -> dict:
-    """fingerprint_json mới cho acc theo kết quả ipinfo (proxy sống)."""
+def planned_profile(account, info: dict, now: datetime, track_change: bool = True) -> dict:
+    """fingerprint_json mới cho acc theo kết quả ipinfo (proxy sống).
+
+    Plan 2.3: IP ra ngoài khác lần ghi trước -> ghi IP cũ (proxy_ip_prev), giờ phát hiện
+    (proxy_ip_changed_at) và danh sách các lần đổi (proxy_ip_history, giữ tối đa IP_HISTORY_MAX)
+    để proxy_audit cảnh báo "profile bị đổi IP" (proxy tĩnh bị nhà mạng reset / DNS của proxy domain đổi).
+    track_change=False: đổi proxy có chủ đích (4.3) — không tính là cùng proxy bị đổi IP, bỏ cảnh báo cũ.
+    """
     from app.browser.fingerprint import is_profile, make_profile
     fp = account.fingerprint_json if is_profile(account.fingerprint_json) else make_profile(account.fb_uid)
     country = info.get("country")
     tz = VN_TZ if country == "VN" else (TZ_ALIASES.get(info.get("timezone"), info.get("timezone")) or fp.get("timezone"))
     langs = languages_for(fp.get("languages") or [fp.get("locale", "vi-VN")], country)
-    return {**fp, "timezone": tz, "languages": langs, "locale": langs[0],
-            "proxy_ip": info.get("ip"), "country": country, "proxy_checked_at": now.isoformat(timespec="seconds")}
+    at, ip, old_ip = now.isoformat(timespec="seconds"), info.get("ip"), fp.get("proxy_ip")
+    out = {**fp, "timezone": tz, "languages": langs, "locale": langs[0],
+           "proxy_ip": ip, "country": country, "proxy_checked_at": at}
+    if not track_change:
+        out.pop("proxy_ip_prev", None)
+        out.pop("proxy_ip_changed_at", None)
+    elif old_ip and ip and old_ip != ip:
+        out["proxy_ip_prev"] = old_ip
+        out["proxy_ip_changed_at"] = at
+        out["proxy_ip_history"] = [*(fp.get("proxy_ip_history") or []), {"from": old_ip, "to": ip, "at": at}][-IP_HISTORY_MAX:]
+    return out
