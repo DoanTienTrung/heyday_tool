@@ -1,6 +1,8 @@
+from datetime import datetime, timezone
+
 from sqlalchemy import (
     Column, BigInteger, String, Text, Boolean, Integer,
-    DateTime, JSON, ForeignKey, UniqueConstraint, Index
+    DateTime, JSON, ForeignKey, UniqueConstraint, Index, inspect
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.sql import func
@@ -29,6 +31,7 @@ class Account(Base):
     trial_ok_at = Column(DateTime(timezone=True))         # mở thử thành công gần nhất (plan 4.2); trống = chưa được bật active
     proxy_prev_url = Column(Text)                         # proxy trước lần đổi gần nhất (plan 4.3), cùng dạng proxy_url
     proxy_changed_at = Column(DateTime(timezone=True))    # lần đổi proxy gần nhất trên dashboard (plan 4.3)
+    status_changed_at = Column(DateTime(timezone=True))   # lần đổi status gần nhất (plan T5, tự ghi — xem cuối file)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     password = Column(String(255))
     two_fa_secret = Column(String(255))
@@ -148,3 +151,16 @@ from app.redact import redact as _redact, redact_obj as _redact_obj   # noqa: E4
 for _col in (Share.error_message, Comment.error_message, AccountGroup.note):
     _event.listen(_col, "set", lambda target, value, old, initiator: _redact(value), retval=True)
 _event.listen(Setting.value, "set", lambda target, value, old, initiator: _redact_obj(value), retval=True)
+
+
+# ---------------------------------------------------------------- plan T5: mốc đổi trạng thái acc
+@_event.listens_for(Account.status, "set", active_history=True)
+def _stamp_status_change(target, value, oldvalue, initiator):
+    """Mỗi lần status của 1 acc ĐÃ CÓ trong DB đổi sang giá trị khác -> ghi status_changed_at (báo cáo tuần đếm acc
+    bị checkpoint). Đặt ở đây để mọi chỗ đổi status (worker, verify, dashboard, script — khoảng 10 chỗ) đều được ghi,
+    không phải sửa từng chỗ. Acc mới tạo không tính là "đổi". active_history: status đã hết hạn sau commit vẫn đọc
+    lại giá trị cũ để so, không ghi nhầm khi gán lại đúng giá trị cũ."""
+    state = inspect(target)
+    if state.transient or state.pending or value == oldvalue:
+        return
+    target.status_changed_at = datetime.now(timezone.utc)

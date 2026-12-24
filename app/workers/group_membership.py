@@ -14,6 +14,7 @@ from sqlalchemy import func, or_
 from app.browser.fb_join import join_group
 from app.config import get_settings
 from app.db.models import Account, AccountGroup, Group, Share
+from app.scheduler import ramp_up
 
 VN_TZ = timezone(timedelta(hours=7))
 RESTRICT_REST_HOURS = 24
@@ -60,8 +61,14 @@ def joins_today(db, account_id: int, now: datetime | None = None) -> int:
         AccountGroup.account_id == account_id, AccountGroup.requested_at >= midnight).scalar() or 0
 
 
+def join_limit(db, account_id: int) -> int:
+    """Số lần acc được bấm tham gia group / ngày: MAX_DAILY_JOIN_PER_ACC, acc mới thì theo tuổi (plan T1)."""
+    acc = db.get(Account, account_id)
+    return ramp_up.limits_for(acc).join if acc is not None else get_settings().MAX_DAILY_JOIN_PER_ACC
+
+
 def join_quota_left(db, account_id: int) -> int:
-    return max(0, get_settings().MAX_DAILY_JOIN_PER_ACC - joins_today(db, account_id))
+    return max(0, join_limit(db, account_id) - joins_today(db, account_id))
 
 
 def joined_at(db, account_id: int, group_id: int) -> datetime | None:
@@ -140,8 +147,9 @@ async def ensure_member(db, acc: Account, grp: Group, shared=None) -> dict:
         return {"ok": True, "status": "member", "note": "đã vào group (theo DB)"}
     left = join_quota_left(db, acc.id)
     if left <= 0:
+        lim = ramp_up.limits_for(acc)
         return {"ok": False, "status": "join_limit",
-                "note": f"acc đã bấm tham gia {get_settings().MAX_DAILY_JOIN_PER_ACC} group hôm nay"}
+                "note": "acc " + ramp_up.cap_reason(lim, f"đã bấm tham gia {lim.join} group hôm nay")}
     db.commit()
 
     logger.info(f"acc#{acc.id} chưa vào group #{grp.id} '{grp.name}' → join (còn {left} lượt hôm nay)")

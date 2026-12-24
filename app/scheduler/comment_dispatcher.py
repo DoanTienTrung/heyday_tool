@@ -24,7 +24,7 @@ from app.ai.comment_cache import pick_comments
 from app.config import get_settings
 from app.db.models import Account, Comment, Group, Post, Share
 from app.scheduler.dispatcher import VN_TZ, actions_left, busy_with_share, reset_daily_if_needed
-from app.scheduler import active_hours
+from app.scheduler import active_hours, ramp_up
 from app.workers import group_membership as gm
 
 ACTIVE_COMMENT_STATUSES = ("pending", "running")
@@ -70,7 +70,7 @@ def select_comment_accounts(db, post: Post, n: int) -> list[Account]:
     ok = []
     for a in q.all():
         reset_daily_if_needed(a, now)
-        if (a.daily_comment_count or 0) >= s.MAX_DAILY_COMMENT_PER_ACC or actions_left(db, a, now) <= 0:
+        if (a.daily_comment_count or 0) >= ramp_up.limits_for(a, now).comment or actions_left(db, a, now) <= 0:
             continue
         # bài group: acc chưa vào group chỉ được chọn khi còn lượt join hôm nay (worker sẽ join trước khi comment)
         if post.source == GROUP_SOURCE and a.id not in members and gm.join_quota_left(db, a.id) <= 0:

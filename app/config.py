@@ -31,6 +31,16 @@ class Settings(BaseSettings):
     MAX_DAILY_SHARE_PER_ACC: int = 4
     MAX_DAILY_COMMENT_PER_ACC: int = 3
     MAX_ACTIONS_PER_ACC_DAY: int = 6         # trần TỔNG share + comment + bấm tham gia group / acc / ngày (00:00 giờ VN)
+    # Plan T1 tăng dần theo tuổi acc (tính từ lúc nhập vào tool — accounts.created_at, ngày theo giờ VN):
+    #   ngày 1..RAMP_READ_ONLY_DAYS: không share / comment / vào group; tới RAMP_FULL_AFTER_DAYS: trần "làm nhẹ" dưới đây;
+    #   từ đó: trần đầy đủ ở trên. RAMP_UP=false = mọi acc dùng trần đầy đủ như trước.
+    RAMP_UP: bool = True
+    RAMP_READ_ONLY_DAYS: int = 5
+    RAMP_FULL_AFTER_DAYS: int = 21
+    RAMP_LIGHT_MAX_SHARE: int = 1
+    RAMP_LIGHT_MAX_COMMENT: int = 1
+    RAMP_LIGHT_MAX_JOIN: int = 1
+    RAMP_LIGHT_MAX_ACTIONS: int = 2
     # Loại group khỏi pool share:
     GROUP_MAX_FAIL: int = 3                 # groups.fail_count >= ngưỡng (lỗi share + bị từ chối/gỡ)
     GROUP_REJECT_LOOKBACK_DAYS: int = 7     # cửa sổ xét lịch sử bị từ chối/gỡ

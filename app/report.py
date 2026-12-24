@@ -1,5 +1,5 @@
 """
-Báo cáo share + comment theo ngày (Task 2 — H2), xuất CSV để mở bằng Excel / Google Sheets. CHỈ ĐỌC DB.
+Báo cáo share + comment theo ngày (Task 2 — H2) và theo tuần (plan T5), xuất CSV để mở bằng Excel / Google Sheets. CHỈ ĐỌC DB.
 
 Mốc thời gian của 1 dòng (giờ Việt Nam):
   - share:   lúc share (shared_at) → lúc worker nhận việc (claimed_at, cho share lỗi) → lịch chạy (scheduled_at)
@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import func
 
 from app.ai.comment_gen import render_for_display, wants_tag
-from app.db.models import Account, Comment, Group, Post, Share
+from app.db.models import Account, AccountGroup, Comment, Group, Post, Share
 
 VN = timezone(timedelta(hours=7))
 PAGE_SOURCE = "heyday_page"
@@ -152,3 +152,97 @@ SHARE_COLUMNS = ["Mã share", "Thời gian (giờ VN)", "Bài #", "Link bài g�
                  "Trạng thái", "Mã trạng thái", "Link bài share", "Kiểm tra lúc", "Ghi chú / lỗi"]
 COMMENT_COLUMNS = ["Mã comment", "Thời gian (giờ VN)", "Bài #", "Loại bài", "Link bài", "Người đăng", "Nội dung",
                    "Tag @Page", "Trạng thái", "Mã trạng thái", "Link comment", "Ghi chú / lỗi"]
+
+
+# ---------------------------------------------------------------- plan T5: báo cáo tuần
+# Để biết các thay đổi chống checkpoint (3.7 nuôi acc, T1, T2...) có lợi thật không: so từng tuần.
+SHARE_OK = ("shared", "shared_no_link", "pending_approval")    # share đã vào group (giống dispatcher.OK_STATUSES)
+COMMENT_OK = ("posted",)                                      # comment còn hiện; bị ẩn / mất sau kiểm tra = không đạt
+NOT_RUN = ("pending", "running", "skipped", "join_limit")     # chưa chạy / không làm gì trên Facebook -> không tính
+BLOCKED_ACC = ("checkpoint", "banned")
+LOGGED_OUT = "not_logged_in"
+WEEK_COLUMNS = ["Tuần", "Acc hoạt động", "Acc bị checkpoint / khoá", "Tỉ lệ checkpoint",
+                "Lỗi đăng xuất (not_logged_in)", "Share đã chạy", "Share đạt", "Tỉ lệ share đạt",
+                "Comment acc đã chạy", "Comment acc đạt", "Tỉ lệ comment acc đạt"]
+
+
+def week_start(d: date) -> date:
+    """Thứ Hai của tuần chứa ngày d."""
+    return d - timedelta(days=d.weekday())
+
+
+def week_range(d: date) -> tuple[datetime, datetime]:
+    """[00:00 thứ Hai, 00:00 thứ Hai tuần sau) theo giờ VN của tuần chứa d, trả về giờ UTC."""
+    mon = week_start(d)
+    return day_range(mon, mon + timedelta(days=6))
+
+
+def _pct(n: int, total: int) -> str:
+    return f"{round(100 * n / total)}%" if total else "—"
+
+
+def weekly_rows(db, weeks: int = 8, today: date | None = None) -> list[dict]:
+    """1 dòng / tuần (giờ VN), tuần mới nhất trước; tuần hiện tại ghi "(tuần này)" vì chưa hết. CHỈ ĐỌC DB.
+    - Acc hoạt động: acc có mở Facebook trong tuần (worker nhận share/comment, bấm tham gia group) hoặc bị
+      checkpoint trong tuần.
+    - Acc bị checkpoint / khoá: acc ĐANG checkpoint/banned có mốc đổi trạng thái (status_changed_at) trong tuần.
+      Acc đã được gỡ checkpoint thì không còn tính. Mốc trước khi có cột là ước tính (scripts/migrate_status_changed.py).
+    - Share / comment tính theo cùng mốc thời gian với báo cáo ngày; comment chỉ tính của acc (không tính Page API)."""
+    today = today or datetime.now(VN).date()
+    first = week_start(today) - timedelta(weeks=weeks - 1)
+    lo, hi = day_range(first, week_start(today) + timedelta(days=6))
+    st = [{"active": set(), "blocked": set(), "out": 0, "s_run": 0, "s_ok": 0, "c_run": 0, "c_ok": 0}
+          for _ in range(weeks)]
+
+    def bucket(dt):
+        i = (dt.astimezone(VN).date() - first).days // 7
+        return st[i] if 0 <= i < weeks else None
+
+    for col, acc_col in ((Share.claimed_at, Share.account_id), (Comment.claimed_at, Comment.account_id),
+                         (AccountGroup.requested_at, AccountGroup.account_id)):
+        for acc_id, when in db.query(acc_col, col).filter(acc_col.isnot(None), col >= lo, col < hi):
+            if (b := bucket(when)) is not None:
+                b["active"].add(acc_id)
+    blocked = (db.query(Account.id, Account.status_changed_at)
+               .filter(Account.status.in_(BLOCKED_ACC), Account.status_changed_at >= lo, Account.status_changed_at < hi))
+    for acc_id, when in blocked:
+        if (b := bucket(when)) is not None:
+            b["blocked"].add(acc_id)
+            b["active"].add(acc_id)
+
+    t = _share_time()
+    for status, when in db.query(Share.status, t).filter(t >= lo, t < hi):
+        b = bucket(when)
+        if b is None or status in NOT_RUN:
+            continue
+        b["s_run"] += 1
+        b["s_ok"] += status in SHARE_OK
+        b["out"] += status == LOGGED_OUT
+    t = _comment_time()
+    for status, when in db.query(Comment.status, t).filter(Comment.account_id.isnot(None), t >= lo, t < hi):
+        b = bucket(when)
+        if b is None or status in NOT_RUN:
+            continue
+        b["c_run"] += 1
+        b["c_ok"] += status in COMMENT_OK
+        b["out"] += status == LOGGED_OUT
+
+    rows = []
+    for i in reversed(range(weeks)):
+        b, mon = st[i], first + timedelta(weeks=i)
+        label = f"{mon:%d/%m} – {mon + timedelta(days=6):%d/%m/%Y}" + (" (tuần này)" if i == weeks - 1 else "")
+        n_act = len(b["active"])
+        rows.append({
+            "Tuần": label,
+            "Acc hoạt động": n_act,
+            "Acc bị checkpoint / khoá": len(b["blocked"]),
+            "Tỉ lệ checkpoint": _pct(len(b["blocked"]), n_act),
+            "Lỗi đăng xuất (not_logged_in)": b["out"],
+            "Share đã chạy": b["s_run"],
+            "Share đạt": b["s_ok"],
+            "Tỉ lệ share đạt": _pct(b["s_ok"], b["s_run"]),
+            "Comment acc đã chạy": b["c_run"],
+            "Comment acc đạt": b["c_ok"],
+            "Tỉ lệ comment acc đạt": _pct(b["c_ok"], b["c_run"]),
+        })
+    return rows

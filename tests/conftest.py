@@ -54,6 +54,14 @@ def always_active_hours(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_ramp_up(monkeypatch):
+    """Tắt tăng dần theo tuổi acc (plan T1) cho mọi test — acc tạo trong test là 'ngày 1' (chỉ đọc), không làm gì được.
+    Test của chính T1 (test_ramp_up.py) bật lại."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "RAMP_UP", False)
+
+
+@pytest.fixture(autouse=True)
 def no_warmup(monkeypatch):
     """Tắt bước lướt bảng tin trước khi làm (plan 3.6) — không thì mỗi test mở trình duyệt chờ 15–45 giây
     (và trang giả của test không có bảng tin). Test của chính bước này (test_warmup.py) bật lại."""

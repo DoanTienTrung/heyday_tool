@@ -36,7 +36,7 @@ from app.browser.fb_share import share_to_group
 from app.browser.fb_verify import check_share_status, group_post_url, record_verify
 from app.scheduler.dispatcher import (actions_left, reset_daily_if_needed, record_share_outcome, rest_until,
                                       OK_STATUSES)
-from app.scheduler import active_hours
+from app.scheduler import active_hours, ramp_up
 from app.workers import group_membership
 
 POLL_SECONDS = 10
@@ -165,15 +165,23 @@ async def process_job(db, share: Share, name: str) -> None:
 
     # --- Guard ---
     reset_daily_if_needed(acc)
-    if acc.status != "active" or (acc.daily_share_count or 0) >= s.MAX_DAILY_SHARE_PER_ACC:
+    lim = ramp_up.limits_for(acc)            # trần theo tuổi acc (plan T1)
+    if acc.status != "active":
         share.status = "skipped"
         share.error_message = f"acc không đủ điều kiện (status={acc.status}, daily={acc.daily_share_count})"
         db.commit()
         logger.warning(f"{tag} → skipped")
         return
+    if (acc.daily_share_count or 0) >= lim.share:
+        share.status = "skipped"
+        share.error_message = "acc " + ramp_up.cap_reason(lim, f"đã đủ {lim.share} share hôm nay")
+        db.commit()
+        logger.warning(f"{tag} → skipped ({share.error_message})")
+        return
     if actions_left(db, acc) <= 0:            # plan 3.2: trần tổng share + comment + vào group / ngày
         share.status = "skipped"
-        share.error_message = f"acc đã đủ {s.MAX_ACTIONS_PER_ACC_DAY} thao tác hôm nay (share + comment + vào group)"
+        share.error_message = "acc " + ramp_up.cap_reason(
+            lim, f"đã đủ {lim.actions} thao tác hôm nay (share + comment + vào group)")
         db.commit()
         logger.warning(f"{tag} → skipped ({share.error_message})")
         return
@@ -219,8 +227,9 @@ async def _join_share_verify(db, share: Share, acc: Account, grp: Group, post: P
 
     if not member and group_membership.join_quota_left(db, acc.id) <= 0:
         share.status = "join_limit"
-        share.error_message = (f"acc đã bấm tham gia {get_settings().MAX_DAILY_JOIN_PER_ACC} group hôm nay "
-                               f"— không xin vào '{grp.name}'")
+        lim = ramp_up.limits_for(acc)
+        share.error_message = ("acc " + ramp_up.cap_reason(lim, f"đã bấm tham gia {lim.join} group hôm nay")
+                               + f" — không xin vào '{grp.name}'")
         db.commit()
         logger.warning(f"{tag} → join_limit (hết suất xin vào group hôm nay)")
         return

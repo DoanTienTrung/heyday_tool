@@ -62,6 +62,7 @@ Repo git **không** chứa và **không bao giờ** được chứa các thứ s
 | `ACTIVE_HOURS` | `07:00-23:00` | giờ VN acc được làm việc |
 | `MAX_DAILY_SHARE_PER_ACC` / `MAX_DAILY_COMMENT_PER_ACC` / `MAX_ACTIONS_PER_ACC_DAY` | 4 / 3 / 6 | trần mỗi acc mỗi ngày |
 | `ACCOUNT_COOLDOWN_HOURS` | 6 | nghỉ giữa 2 thao tác của 1 acc |
+| `RAMP_UP` | `true` | acc mới tăng dần (plan T1), tính từ ngày nhập acc: ngày 1–`RAMP_READ_ONLY_DAYS` (5) không share/comment/vào group; tới ngày `RAMP_FULL_AFTER_DAYS` (21) tối đa `RAMP_LIGHT_MAX_SHARE`/`_COMMENT`/`_JOIN`/`_ACTIONS` = 1/1/1/2 mỗi ngày; sau đó trần đầy đủ. `false` = mọi acc dùng trần đầy đủ |
 | `BROWSER_CHANNEL` | `auto` | `auto` / `chrome` / `chromium` — xem mục 0 |
 | `PROFILE_CACHE_MAX_MB` | 300 | bộ nhớ đệm 1 hồ sơ vượt mức này thì dọn trước lần mở sau (không xoá cookie/lịch sử). `0` = không dọn |
 | `AUTO_WARMUP`, `AUTO_WARMUP_ACCOUNTS` | `false`, trống | "nuôi acc" (plan 3.7): làm xong việc thì đọc thêm vài phút. Bật thử: `AUTO_WARMUP=true`, `AUTO_WARMUP_ACCOUNTS=12,15` (id acc; `*` = mọi acc) |
@@ -215,6 +216,7 @@ migrate_cookie_ts.py
 migrate_last_action.py
 migrate_trial_ok.py
 migrate_proxy_prev.py
+migrate_status_changed.py
 ```
 - Với DB mới tạo bằng `init_db.py` thì các script này không làm gì.
 - Bản cập nhật sau có thêm `migrate_*.py` mới thì thêm vào cuối danh sách. Ghi chú commit sẽ nói rõ.

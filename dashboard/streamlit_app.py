@@ -38,7 +38,7 @@ from app import accounts_import as ai
 from app import report
 from add_accounts import render as add_accounts_section   # dashboard/add_accounts.py (plan 4.2)
 from change_proxy import render as change_proxy_section   # dashboard/change_proxy.py (plan 4.3)
-from app.scheduler import active_hours
+from app.scheduler import active_hours, ramp_up
 from app.scheduler.dispatcher import (account_block_reason, dispatch_pairs, dispatch_post,
                                       group_block_reason, pair_accounts, select_accounts, select_groups)
 from app.workers.verify_requests import (get_comment_request, get_request, request_busy, request_comment_verify,
@@ -48,6 +48,7 @@ st.set_page_config(page_title="HeyDay Share Tool", page_icon="✈️", layout="w
                    initial_sidebar_state="collapsed")
 settings = get_settings()
 VN = timezone(timedelta(hours=7))
+WEEKS = 8                      # số tuần của báo cáo tuần (plan T5)
 
 # ---------------------------------------------------------------- trạng thái → chữ dễ hiểu
 # status -> (chữ hiển thị, màu, giải thích ngắn)
@@ -786,6 +787,11 @@ def viewer_verify_section(db, statuses) -> None:
 def tab_report():
     from datetime import datetime as _dt
     today = _dt.now(VN).date()
+    daily_report_section(today)
+    weekly_report_section(today)
+
+
+def daily_report_section(today) -> None:
     with st.container(border=True):
         section("Báo cáo share + comment",
                 "Chọn 1 ngày hoặc 1 khoảng ngày (giờ Việt Nam) rồi tải file CSV — mở được bằng Excel / Google Sheets. "
@@ -832,6 +838,20 @@ def tab_report():
                 st.dataframe(pd.DataFrame(c_rows), hide_index=True, use_container_width=True)
 
 
+def weekly_report_section(today) -> None:
+    """Plan T5: so từng tuần để biết các thay đổi chống checkpoint có lợi thật không."""
+    with st.container(border=True):
+        section("Báo cáo tuần",
+                f"{WEEKS} tuần gần nhất (thứ Hai – Chủ nhật, giờ Việt Nam). <b>Acc bị checkpoint / khoá</b> = acc đang "
+                "checkpoint/banned, đổi trạng thái trong tuần đó (mốc trước khi có cột này là ước tính). "
+                "<b>Comment acc</b> không tính comment của Page qua API. Tuần này chưa hết nên số còn tăng.")
+        with SessionLocal() as db:
+            rows = report.weekly_rows(db, WEEKS, today)
+        st.dataframe(pd.DataFrame(rows, columns=report.WEEK_COLUMNS), hide_index=True, use_container_width=True)
+        st.download_button("📥 Tải CSV báo cáo tuần", report.to_csv(rows, report.WEEK_COLUMNS),
+                           file_name=f"bao_cao_tuan_{today:%Y%m%d}.csv", mime="text/csv", key="dl_week")
+
+
 # ---------------------------------------------------------------- proxy của acc (plan 2.2)
 PROXY_LEVEL = {"red": ("Nguy hiểm", "red"), "yellow": ("Nên để ý", "yellow"), "grey": ("Chưa rõ", "grey")}
 
@@ -863,6 +883,15 @@ def proxy_section(db) -> None:
 
 
 # ---------------------------------------------------------------- tab 5: Cài đặt
+def ramp_text(s) -> str:
+    """Plan T1: mô tả 3 giai đoạn của acc mới."""
+    if not s.RAMP_UP:
+        return "Tắt — mọi acc dùng trần đầy đủ"
+    return (f"ngày 1–{s.RAMP_READ_ONLY_DAYS}: chỉ đọc · tới ngày {s.RAMP_FULL_AFTER_DAYS}: tối đa "
+            f"{s.RAMP_LIGHT_MAX_SHARE} share, {s.RAMP_LIGHT_MAX_COMMENT} comment, {s.RAMP_LIGHT_MAX_JOIN} lần vào group, "
+            f"{s.RAMP_LIGHT_MAX_ACTIONS} thao tác/ngày · sau đó: trần đầy đủ (tính từ ngày nhập acc)")
+
+
 def tab_settings():
     with st.container(border=True):
         section("Cấu hình đang chạy",
@@ -887,6 +916,7 @@ def tab_settings():
             ("Comment mỗi bài Page / bài trong group", f"{s.N_COMMENTS_PER_POST} / {s.N_COMMENTS_PER_GROUP_POST}"),
             ("Khoảng cách giữa 2 comment", f"{s.COMMENT_DELAY_MINUTES} phút + ngẫu nhiên 0–{s.COMMENT_JITTER_MINUTES} phút"),
             ("Tối đa comment/acc/ngày", s.MAX_DAILY_COMMENT_PER_ACC),
+            ("Acc mới tăng dần (RAMP_UP)", ramp_text(s)),
         ]])
 
     with SessionLocal() as db, st.container(border=True):
@@ -900,12 +930,12 @@ def tab_settings():
             "Share hôm nay": a.daily_share_count or 0, "Share gần nhất": vn(a.last_share_at),
             "Comment hôm nay": a.daily_comment_count or 0, "Comment gần nhất": vn(a.last_comment_at),
             "Thao tác gần nhất": vn(a.last_action_at), "Mở thử": vn(a.trial_ok_at) if a.trial_ok_at else "chưa",
-            "uid": a.fb_uid,
+            "Giai đoạn": ramp_up.stage_text(ramp_up.limits_for(a)), "uid": a.fb_uid,
         } for a in accs])
         edited = st.data_editor(
             df, hide_index=True, use_container_width=True, key="acc_editor", height=400,
             disabled=["id", "uid", "Share hôm nay", "Share gần nhất", "Comment hôm nay", "Comment gần nhất",
-                      "Thao tác gần nhất", "Mở thử"],
+                      "Thao tác gần nhất", "Mở thử", "Giai đoạn"],
             column_config={
                 "id": st.column_config.NumberColumn(width="small"),
                 "Tên": st.column_config.TextColumn(width="medium"),

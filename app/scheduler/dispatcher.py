@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.db.models import Account, Comment, Group, Post, Share
-from app.scheduler import active_hours
+from app.scheduler import active_hours, ramp_up
 from app.workers import group_membership as gm
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -62,7 +62,7 @@ def actions_today(db, acc: Account, now: datetime | None = None) -> int:
 
 
 def actions_left(db, acc: Account, now: datetime | None = None) -> int:
-    return max(0, get_settings().MAX_ACTIONS_PER_ACC_DAY - actions_today(db, acc, now))
+    return max(0, ramp_up.limits_for(acc, now).actions - actions_today(db, acc, now))   # trần theo tuổi acc (T1)
 
 
 def rest_until(acc: Account, now: datetime | None = None) -> datetime | None:
@@ -154,7 +154,7 @@ def select_accounts(db, post: Post, n: int, uids: list[str] | None = None) -> li
     ok = []
     for a in accs:
         reset_daily_if_needed(a, now)
-        if (a.daily_share_count or 0) < s.MAX_DAILY_SHARE_PER_ACC and actions_left(db, a, now) > 0:
+        if (a.daily_share_count or 0) < ramp_up.limits_for(a, now).share and actions_left(db, a, now) > 0:
             ok.append(a)
     ok.sort(key=lambda a: (a.last_action_at is not None, a.last_action_at or now, a.id))
     return ok[:n]
@@ -321,10 +321,11 @@ def account_block_reason(db, post: Post, acc: Account, now: datetime | None = No
     if free_at:
         return f"đang nghỉ đến {_vn_time(free_at)}"
     daily = 0 if (acc.daily_reset_at is None or acc.daily_reset_at < _midnight_vn(now)) else (acc.daily_share_count or 0)
-    if daily >= s.MAX_DAILY_SHARE_PER_ACC:
-        return f"đã đủ {s.MAX_DAILY_SHARE_PER_ACC} share hôm nay"
+    lim = ramp_up.limits_for(acc, now)
+    if daily >= lim.share:
+        return ramp_up.cap_reason(lim, f"đã đủ {lim.share} share hôm nay")
     if actions_left(db, acc, now) <= 0:
-        return f"đã đủ {s.MAX_ACTIONS_PER_ACC_DAY} thao tác hôm nay (share + comment + vào group)"
+        return ramp_up.cap_reason(lim, f"đã đủ {lim.actions} thao tác hôm nay (share + comment + vào group)")
     return None
 
 

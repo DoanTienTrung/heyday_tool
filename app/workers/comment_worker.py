@@ -37,7 +37,7 @@ from app.db.session import SessionLocal
 from app.scheduler.dispatcher import VN_TZ, actions_left, reset_daily_if_needed, rest_until
 from app.strategies import api_comment
 from app.strategies import browser_comment
-from app.scheduler import active_hours
+from app.scheduler import active_hours, ramp_up
 from app.workers import group_membership as gm
 from app.workers.share_worker import is_network_error
 
@@ -160,10 +160,10 @@ async def _run_browser(db, c: Comment, post: Post, tag: str) -> None:
         reason = f"acc đang {acc.status}"
     elif acc.rate_limit_until and acc.rate_limit_until > now:
         reason = f"acc bị giới hạn đến {acc.rate_limit_until.astimezone(VN_TZ):%H:%M %d/%m}"
-    elif (acc.daily_comment_count or 0) >= s.MAX_DAILY_COMMENT_PER_ACC:
-        reason = f"acc đã đủ {s.MAX_DAILY_COMMENT_PER_ACC} comment hôm nay"
+    elif (acc.daily_comment_count or 0) >= (lim := ramp_up.limits_for(acc, now)).comment:   # trần theo tuổi acc (T1)
+        reason = "acc " + ramp_up.cap_reason(lim, f"đã đủ {lim.comment} comment hôm nay")
     elif actions_left(db, acc, now) <= 0:     # plan 3.2: trần tổng share + comment + vào group / ngày
-        reason = f"acc đã đủ {s.MAX_ACTIONS_PER_ACC_DAY} thao tác hôm nay (share + comment + vào group)"
+        reason = "acc " + ramp_up.cap_reason(lim, f"đã đủ {lim.actions} thao tác hôm nay (share + comment + vào group)")
     if reason:
         c.status = "skipped"
         c.error_message = reason
